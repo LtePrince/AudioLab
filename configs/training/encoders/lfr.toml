@@ -1,0 +1,8 @@
+[encoder]
+encoder = "lfr"
+dim = 128
+heads = 4
+encoder_layers = 3
+dropout = 0.1
+stack = 4
+stride = 2

@@ -1,0 +1,14 @@
+extends = "../common/base.toml"
+
+[model]
+route = "two-stage"
+grid_seconds = 0.002
+context = 128
+
+[loss]
+stage = "joint"
+
+[decode]
+onset_threshold = 0.5
+min_gap = 0.025
+action_threshold = 0.5

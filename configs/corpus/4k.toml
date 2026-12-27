@@ -1,0 +1,10 @@
+[split]
+val_percent = 10
+test_percent = 5
+# Break ties between recordings at the same numeric chart difficulty.
+seed = 42
+
+[filter]
+# Empty lists accept every level and style.
+levels = []
+styles = []

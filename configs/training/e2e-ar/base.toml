@@ -1,0 +1,17 @@
+extends = "../common/base.toml"
+
+[model]
+route = "e2e-AR"
+mixtures = 8
+
+[loss]
+stage = "ar"
+history_noise = 0.0
+skip_weight = 0.0
+lookahead = 4
+skip_tolerance = 0.025
+
+[decode]
+sample_time = true
+# Used only for deterministic time decoding (--no-sample-time).
+quantile = 0.5

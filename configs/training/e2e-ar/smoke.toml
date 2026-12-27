@@ -1,0 +1,8 @@
+extends = "../common/smoke.toml"
+[model]
+route = "e2e-AR"
+mixtures = 3
+[loss]
+stage = "ar"
+skip_weight = 0.05
+history_noise = 0.002

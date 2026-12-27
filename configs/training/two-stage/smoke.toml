@@ -1,0 +1,9 @@
+extends = "../common/smoke.toml"
+[model]
+route = "two-stage"
+grid_seconds = 0.002
+context = 32
+[loss]
+stage = "joint"
+[decode]
+min_gap = 0.025

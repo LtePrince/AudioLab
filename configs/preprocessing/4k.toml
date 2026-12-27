@@ -1,0 +1,5 @@
+[projection]
+max_actions_per_lane = 2
+count_releases = true
+hold_priority = "earliest"
+tie_break = "source_order"

@@ -1,0 +1,36 @@
+extends = "../encoders/lfr.toml"
+
+[audio]
+sample_rate = 22050
+window = 2048
+hop = 256
+n_mels = 80
+center = true
+power = 2.0
+norm = "slaney"
+scale = "slaney"
+log_floor = 1e-10
+
+[model]
+decoder_layers = 3
+
+[loader]
+batch_size = 1
+workers = 0
+bucket_size = 16
+speed_jitter = 0.0
+
+[train]
+epochs = 50
+seed = 42
+lr = 0.0003
+clip_grad = 1.0
+save_every = 5
+validate_every = 1
+benchmark_every = 0
+
+[decode]
+seed = 42
+max_events = 4096
+sample = false
+temperature = 1.0
