@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from audiolab.config import Recipe
+from audiolab.config.evaluation import EvaluationConfig
 from audiolab.runtime.registry import now
 from audiolab.runtime.storage.db import identifier
 from audiolab.utils.datasets import default_corpus, vocabulary_for
@@ -47,6 +48,7 @@ class TrainingRequest(BaseModel):
 class EvaluationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     split: Literal["val", "test"] = "val"
+    profile: Literal["standard", "diagnostic", "full"] = "standard"
     mode: Literal["free", "conditional"] = "free"
 
 
@@ -72,6 +74,16 @@ class Operations:
                 result = fn(*args, **options)
                 extra = {"status": "completed"}
                 if kind == "evaluate":
+                    for key in (
+                        "profile",
+                        "protocol_id",
+                        "teacher_forcing",
+                        "support",
+                        "stability",
+                        "by_difficulty",
+                    ):
+                        if key in result:
+                            extra[key] = result[key]
                     extra["macro"] = result["macro"]
                     extra["errors"] = result["errors"]
                     extra["scored"] = result["scored"]
@@ -179,6 +191,7 @@ def training_routes(reg, device, datasets: Path, configs: Path, tasks: Operation
             device,
             split=request.split,
             mode=request.mode,
+            config=EvaluationConfig.preset(request.profile, configs / "evaluation"),
         )
 
     @api.get("/training/tasks/{task_id}")

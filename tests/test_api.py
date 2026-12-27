@@ -20,6 +20,7 @@ from audiolab.api.catalog import Catalog
 from audiolab.api.presentation import model_view
 from audiolab.api.training import _dataset_names
 from audiolab.config import Recipe
+from audiolab.config.evaluation import EvaluationConfig
 from audiolab.evaluation import METRICS_VERSION
 from audiolab.inference import GENERATION_VERSION
 from audiolab.model import build_model
@@ -175,7 +176,14 @@ def test_only_show_full_free_val_results(snapshot):
         decode=item["config"]["decode"],
         metrics_version=METRICS_VERSION,
         generation_version=GENERATION_VERSION,
-        evaluation={"strict_ms": 25, "tolerance_ms": 50},
+        evaluation=EvaluationConfig().as_dict(),
+        profile="standard",
+        protocol_id="test-protocol",
+        complete=True,
+        full_split=True,
+        selection=["a"],
+        seeds=[42],
+        seed_results={"42": {"complete": True, "tracks": {"a": {}}}},
         tracks={"a": {}},
         expected=1,
         scored=1,
@@ -185,6 +193,12 @@ def test_only_show_full_free_val_results(snapshot):
     )
     for changes in [
         dict(mode="conditional"),
+        dict(seed_results={}),
+        dict(seeds=[42, 43]),
+        dict(selection=["other"]),
+        dict(full_split=False),
+        dict(profile="diagnostic"),
+        dict(complete=False),
         dict(sha256="bad"),
         dict(expected=2),
         dict(errors={"a": "error"}),

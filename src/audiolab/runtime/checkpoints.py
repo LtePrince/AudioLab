@@ -21,10 +21,15 @@ def source_digest():
         "types",
         "config",
         "inference",
-        "evaluation",
         "utils",
     )
-    files = [p for part in parts for p in (root / part).rglob("*.py")]
+    # Scoring changes have a separate protocol version and never affect optimizer state.
+    files = [
+        p
+        for part in parts
+        for p in (root / part).rglob("*.py")
+        if "evaluation" not in p.relative_to(root).with_suffix("").parts
+    ]
     runtime_modules = ("experiments", "checkpoints", "lineage", "device", "seed")
     files += [root / "runtime" / f"{name}.py" for name in runtime_modules]
     return digest({p.relative_to(root).as_posix(): file_hash(p) for p in files})

@@ -1,6 +1,8 @@
 """Per-request event decoding. The time and action policies use separate controls."""
 
 import math
+from collections.abc import Callable
+from time import perf_counter
 
 import torch
 from torch import Tensor
@@ -10,6 +12,7 @@ from audiolab.model.distributions import GapDistribution
 from audiolab.model.e2e_ar import EventAR
 from audiolab.model.tokenizer import EventTokenizer
 from audiolab.types.charts import Chart, Event, advance_holds
+from audiolab.types.evaluation import GenerationTrace
 from audiolab.types.models import AudioBatch
 
 
@@ -94,10 +97,22 @@ def select_event(logits: Tensor, legal: Tensor, config: DecodeConfig, rng: torch
 
 @torch.inference_mode()
 def generate(
-    model: EventAR, audio: AudioBatch, tokenizer: EventTokenizer, config: DecodeConfig
+    model: EventAR,
+    audio: AudioBatch,
+    tokenizer: EventTokenizer,
+    config: DecodeConfig,
+    *,
+    on_finish: Callable[[GenerationTrace], None] | None = None,
 ) -> Chart:
+    """Optionally report how decoding ended, without extra sampling or model calls."""
     if model.training or len(audio.mel) != 1 or model.vocab_size != len(tokenizer):
         raise ValueError("AR expects a single audio recording, eval mode and the bound vocabulary")
+    if on_finish is not None:
+        started = perf_counter()
+        constrained = forced = 0
+        releases = torch.tensor(
+            [sum(a.kind == "hold_end" for a in word) for word in tokenizer.vocab.entries] + [0]
+        )
     memory = model.encode(audio)
     cache = model.create_cache(memory, config.max_events + 1)
     # Changing token sampling must not consume any draws from the clock stream.
@@ -116,7 +131,8 @@ def generate(
     while True:
         hidden = model.decode_prefix(memory, ids, clock, audio.durations, cache)
         if now == duration and not held:
-            return Chart(duration, tuple(events))
+            reason = "duration"
+            break
         remaining = audio.durations[:, None] - clock
         gaps = model.predict_time(hidden)
         reserve = max(0, constraints.distance[held] - 1) * resolution
@@ -128,9 +144,17 @@ def generate(
         budget = min(max(0, config.max_events - len(events) - 1), available)
         clock.fill_(proposed)
         scores = model.score_event(hidden, memory, clock, remaining, cache)[0, 0].float().cpu()
-        index = select_event(scores, constraints.allowed(held, budget), config, token_rng)
+        legal = constraints.allowed(held, budget)
+        index = select_event(scores, legal, config, token_rng)
+        if on_finish is not None:
+            # A blocked raw Top-1 is measurable even when sampling. A release is
+            # mandatory only to the extent required by *all* remaining options.
+            constrained += int(~legal[scores.argmax()])
+            if held:
+                forced += int(releases[legal].min())
         if index == tokenizer.eos:
-            return Chart(duration, tuple(events))
+            reason = "eos"
+            break
         if len(events) >= config.max_events:
             raise RuntimeError("AR reached max_events before EOS")
         now = proposed
@@ -138,3 +162,18 @@ def generate(
         held = advance_holds(held, actions)
         events.append(Event(now, actions))
         ids.fill_(index)
+
+    chart = Chart(duration, tuple(events))
+    if on_finish is not None:
+        on_finish(
+            GenerationTrace(
+                termination_reason=reason,
+                generated_events=len(events),
+                # EOS has no time label. Its prefix ends at the last realized event.
+                eos_time=now if reason == "eos" else None,
+                constrained_steps=constrained,
+                forced_release_count=forced,
+                elapsed_seconds=perf_counter() - started,
+            )
+        )
+    return chart

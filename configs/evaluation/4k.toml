@@ -1,5 +1,0 @@
-[evaluation]
-strict_ms = 25
-tolerance_ms = 50
-dense_ms = 125
-rest_ms = 1000

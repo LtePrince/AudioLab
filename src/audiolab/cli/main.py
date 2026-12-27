@@ -6,6 +6,7 @@ from dataclasses import fields, replace
 from pathlib import Path
 
 from audiolab.config import DecodeConfig, Recipe
+from audiolab.config.evaluation import PROFILES, EvaluationConfig
 from audiolab.utils.datasets import default_corpus
 from audiolab.utils.log import LogLevel, get_logger, logging_scope
 
@@ -72,10 +73,17 @@ def parser():
     _decoding(pred)
     bench = cmds.add_parser("evaluate", help="Run or rescore a complete split")
     bench.add_argument("--model", required=True)
-    _corpus(bench)
-    bench.add_argument("--split", choices=["train", "val", "test"], default="val")
-    bench.add_argument("--mode", choices=["free", "conditional"], default="free")
-    bench.add_argument("--config", type=Path)
+    sweep = cmds.add_parser("sweep", help="Compare checkpoints under one protocol")
+    sweep.add_argument("--models", nargs="+", required=True)
+    sweep.add_argument("--output", type=Path, required=True)
+    for command in (bench, sweep):
+        _corpus(command)
+        command.add_argument("--split", choices=["train", "val", "test"], default="val")
+        command.add_argument("--mode", choices=["free", "conditional"], default="free")
+        command.add_argument("--cached-only", action="store_true", help="Never run inference")
+        protocol = command.add_mutually_exclusive_group()
+        protocol.add_argument("--config", type=Path)
+        protocol.add_argument("--profile", choices=PROFILES)
     _decoding(bench)
     compare = cmds.add_parser("compare", help="Score two canonical 4K JSON charts")
     compare.add_argument("reference", type=Path)
@@ -124,10 +132,10 @@ def run(args):
         return inspect_dataset(
             args.corpus, Recipe.load(args.config), args.vocabulary, args.verify_audio
         )
-    if act in {"compare", "evaluate"}:
-        from audiolab.config.evaluation import EvaluationConfig
-
+    if act in {"compare", "evaluate", "sweep"}:
         config = EvaluationConfig.load(args.config) if args.config else EvaluationConfig()
+        if profile := getattr(args, "profile", None):
+            config = EvaluationConfig.preset(profile)
     if act == "compare":
         from audiolab.evaluation import evaluate
         from audiolab.utils.charts import chart_from_dict
@@ -188,8 +196,28 @@ def run(args):
         return dict(
             run=result["run"], status=result["status"], model=result["history"][-1]["model_id"]
         )
+    if act == "sweep":
+        from audiolab.runtime.benchmark import sweep
+
+        summary = sweep(
+            reg,
+            args.corpus,
+            args.models,
+            args.device,
+            output=args.output,
+            config=config,
+            cached_only=args.cached_only,
+            mode=args.mode,
+            panels={args.split: None},
+        )
+        return dict(
+            output=str(args.output), completed=summary["completed"], errors=summary["errors"]
+        )
     if act == "evaluate":
         from audiolab.runtime.benchmark import benchmark
+
+        if args.seed is not None:
+            config = replace(config, seeds=())
 
         base = DecodeConfig(**reg.get(args.model)["config"]["decode"])
         report = benchmark(
@@ -201,8 +229,27 @@ def run(args):
             config=config,
             mode=args.mode,
             decode=_decode(args, base),
+            cached_only=args.cached_only,
         )
-        return {k: v for k, v in report.items() if k != "tracks"}
+        return {
+            k: report[k]
+            for k in (
+                "id",
+                "profile",
+                "protocol_id",
+                "split",
+                "mode",
+                "expected",
+                "scored",
+                "complete",
+                "errors",
+                "macro",
+                "micro",
+                "support",
+                "teacher_forcing",
+                "seeds",
+            )
+        }
     if act == "models":
         return reg.list()
     if act == "runs":
@@ -220,8 +267,8 @@ def main(argv=None):
             result = run(args)
             if result is not None:
                 _print(result)
-            if args.action == "evaluate" and result["errors"]:
-                log.warning("Evaluation incomplete for %d tracks", len(result["errors"]))
+            if args.action in {"evaluate", "sweep"} and result["errors"]:
+                log.warning("Evaluation incomplete with %d failures", len(result["errors"]))
                 return 2
         except (
             ValueError,

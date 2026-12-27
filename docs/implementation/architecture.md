@@ -218,7 +218,7 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 | [training/common/base.toml](../../configs/training/common/base.toml) | 音频、加载预算、优化器和通用解码参数 |
 | [training/encoders/lfr.toml](../../configs/training/encoders/lfr.toml) | 默认拼接 4 帧，每 2 帧取一次。编码器 128 维、4 头、3 层 |
 | [two-stage.toml](../../configs/two-stage.toml)、[e2e-ar.toml](../../configs/e2e-ar.toml) | 选择模型、训练目标和解码策略。`smoke.toml` 与 `smoke-ar.toml` 提供小规模测试配置 |
-| [evaluation/4k.toml](../../configs/evaluation/4k.toml) | 25 和 50 ms 匹配容差、125 ms 密集段间隔、1,000 ms 休止段阈值 |
+| [evaluation/](../../configs/evaluation/) | 标准、诊断和完整评测，控制容差、窗口、随机种子及音频对照 |
 
 1. [loader.py](../../src/audiolab/training/data/loader.py) 按阶段和划分装配数据集、采样器与组批器。[sampler.py](../../src/audiolab/training/data/sampler.py) 按填充后的帧数、事件数、查询单元数控制批次，单曲超出预算时报错。
 2. [training/data/dataset](../../src/audiolab/training/data/dataset/) 读取单曲与标签。[Compose 与 RandomSpeed](../../src/audiolab/training/data/transforms/) 对音频和谱面成对操作，采样器用相同的种子、轮次和曲目 ID 预估变速时长。验证和推理关闭增强。只缓存无增强特征。
@@ -272,17 +272,47 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 | `--init-from` | 从快照初始化完整模型，核对模型、音频配置和词表映射。单独训练编排器时使用此方式或续训 |
 | `--resume` | 从同一实验最近的完整轮次恢复权重、优化器、随机状态和历史。允许增加总轮数 |
 
-三种入口互斥。[checkpoints.source_digest](../../src/audiolab/runtime/checkpoints.py) 将训练相关源码的相对路径与内容纳入指纹。续训同时核对配方、数据、词表、设备、Python 和 PyTorch 版本。移动工具包会改变指纹，因此重构前的批次无法直接续训。独立快照可通过 `Predictor.from_file` 加载，推理无需恢复优化器或比对续训源码。
+三种入口互斥。[checkpoints.source_digest](../../src/audiolab/runtime/checkpoints.py) 将训练相关源码的相对路径与内容纳入指纹。续训同时核对配方、数据、词表、设备、Python 和 PyTorch 版本。评测模块及其配置、类型和工具独立版本化。此前的训练快照仍需原始源码环境续训。独立快照可通过 `Predictor.from_file` 加载，推理无需恢复优化器或比对续训源码。
 
 ### 6.2 预测与评分
 
 [Predictor](../../src/audiolab/runtime/predict.py) 从登记表或独立快照还原模型、配方和词表。推理复用音频提取和音频组批。`free` 只输入录音，`conditional` 为完整两阶段模型额外提供参考取音。规划器单独调用 `onsets` 返回时刻列表。
 
-[benchmark](../../src/audiolab/runtime/benchmark.py) 逐曲生成、缓存并评分。缓存按权重、数据、划分、生成模式、解码配置和 `GENERATION_VERSION` 区分。只改变容差可以直接复用预测。评分逻辑变化时更新 `METRICS_VERSION`。
+[benchmark](../../src/audiolab/runtime/benchmark/runner.py) 负责一次实验。它核对数据指纹、划分和父模型训练记录，按曲目准备参考谱及音频对照。每首曲目先收集各音频条件的 Teacher Forcing 数据，再按种子自由生成或条件生成。只有遇到缓存缺口才加载权重。指定 `--cached-only` 后禁止加载模型。
 
-[match_times](../../src/audiolab/utils/charts/alignment.py) 供编排监督和评测共用，在容差内做一对一的时刻匹配，先最大化命中数，再最小化总绝对时间误差。完整长按由 `_match_holds` 按轨道分别遍历，要求起止两个端点都匹配。
+1. [types/evaluation](../../src/audiolab/types/evaluation/) 定义 `EvaluationProtocol`、`EvaluationSample`、`GenerationTrace`、`MetricResult` 及可序列化的报告。样本的参考谱、生成谱和对照谱共用一个时钟。
+2. [generation](../../src/audiolab/runtime/benchmark/generation.py) 调用正式推理函数。AR 可选记录结束原因、EOS 前最后一个事件的时间、约束屏蔽最高分动作的步数和必须释放的长按数。历史缓存没有记录的字段留空。
+3. [diagnostics](../../src/audiolab/evaluation/diagnostics/) 分开处理 Teacher Forcing、波形干预和时间错位。只有 AR 执行 Teacher Forcing。它在 eval 模式下复用训练目标，以真实前缀计算损失、Top-1、Top-5、EOS 和时间概率质量。25 和 50 ms 概率质量固定，便于与历史实验对照。
+4. [Evaluator](../../src/audiolab/evaluation/evaluator.py) 按 [registry](../../src/audiolab/evaluation/registry.py) 调用指标函数。每个维度返回可汇总的标量及保留在该曲的详细数据。重名指标或非有限数值会使该曲评测失败。单独加载评分模块无需 PyTorch。
+5. [aggregation](../../src/audiolab/evaluation/aggregation/) 处理逐曲、逐种子、按定数整数段的汇总、跨模型对比和各指标独立排序。[reporting](../../src/audiolab/evaluation/reporting/) 写入 JSON 与带 UTF-8 BOM 的 CSV。[sweep](../../src/audiolab/runtime/benchmark/sweep.py) 依次评测多个快照，逐个更新 `summary.json`、`summary.csv`。
 
-`macro` 对有定义的逐曲结果等权平均，`support` 记录有效曲数，`micro` 汇总匹配数后计分。存在失败曲目时只保留逐曲结果和错误，整集统计留空。
+#### 五个指标维度
+
+| 维度 | 指标含义 |
+| --- | --- |
+| [音频依赖性](../../src/audiolab/evaluation/metrics/audio/) | 同一谱面、种子和解码参数下，比较原音频、静音、同划分其他录音、延迟 1 秒和中间 20% 静音。自由生成增益为原音频 F1 减对照 F1，NLL 增益为对照损失减原音频损失。正值表示原音频对相应指标有帮助。条件生成须看完整事件 F1，取音时间已经给定 |
+| [节奏准确性](../../src/audiolab/evaluation/metrics/rhythm/) | 25、50、100 ms 取音匹配，偏差、漂移、起音间隔分布与分段密度。将生成时刻整体循环平移 64 次得到偶然命中基线，原分减基线得到 `onset_gain_f1_50` 等。它和输入波形延迟是两项独立实验 |
+| [编排合理性](../../src/audiolab/evaluation/metrics/arrangement/) | 分动作、整组事件、同轨长按、释放匹配。统计轨道、键型、多押、相邻转移和四连模式的 Jensen–Shannon 散度，以及长按时长分布的 Wasserstein 距离 |
+| [生成稳定性](../../src/audiolab/evaluation/metrics/stability/) | 同时动作组合包含重复键和释放。记录最长相同组合连串、AB 交替长度、重复片段占比、不同 n-gram 的重复比例和局部熵。默认每窗 64 个事件、步长 16，保留参考谱对应统计 |
+| [谱面完整性](../../src/audiolab/evaluation/metrics/completeness/) | 分段覆盖、尾段召回、长空窗、提前 EOS、强制释放和超过 10、20、30 秒的长按。提前 EOS 要求实际观察到 EOS，且前缀结束早于最后参考起音超过主匹配容差。结尾 1 ms 内释放另计 |
+
+[match_times](../../src/audiolab/utils/charts/alignment.py) 在容差内一对一匹配，先最大化命中数，再最小化总绝对时间误差。只需命中数时使用 [matching](../../src/audiolab/utils/evaluation/matching.py)。完整长按要求同轨起止两端均命中。拍点对齐要求样本同时提供 BPM 和节拍原点，当前语料里的导出时钟无法确定真实节拍原点。仅规划器快照评测起音节奏和起音覆盖。
+
+#### 协议、缓存和报告
+
+| 配置 | 种子 | 音频条件 |
+| --- | --- | --- |
+| [standard](../../configs/evaluation/standard.toml) | 使用快照解码种子，默认 42 | 原音频。音频干预增益留空 |
+| [diagnostic](../../configs/evaluation/diagnostic.toml) | 42、123 | 原音频覆盖所选集合。按曲目 ID 摘要排序，固定前 3 首增加四种对照 |
+| [full](../../configs/evaluation/full.toml) | 42、123、2026 | 所选曲目全部做四种对照 |
+
+`--profile` 和自定义 `--config` 互斥。单次 `evaluate --seed N` 会将本次评测限定为单个指定种子。跨曲替换要求同划分内有不同录音且音频摘要不同，替代波形按原时长裁剪或补零。对照子集的 Teacher Forcing 应比较 `paired_matched` 和对应条件，`matched` 仍覆盖原定全集。各曲的配对差值始终只使用同一曲目。
+
+[cache](../../src/audiolab/runtime/benchmark/cache.py) 的预测键包含快照 ID、权重摘要、语料指纹、划分、模式、解码参数及 `GENERATION_VERSION`。干预另计条件、版本和实际生效的波形参数。Teacher Forcing 有独立缓存，按快照、数据、划分和条件区分，与解码种子无关。读取时校验曲目与内容摘要。修改容差可以复用预测，计分规则变更时更新 `METRICS_VERSION`。
+
+`seed_results` 包含逐种子明细，`tracks` 先在同一首曲目内平均，`macro` 再对有效曲目等权平均。`support` 为有效曲数，`micro` 汇总原始命中和事件计数。未定义值为 null。按定数向下取整分组，未知定数归入 `unknown`。`stability` 记录各随机种子宏均值的标准差、极值和有方向指标的最差样本。
+
+有曲目失败时保留逐曲结果和错误，整集统计留空，失败报告另存。跨模型比较要求协议、种子、曲目和任务一致。只有完整验证集自由生成结果进入各指标排名，且各模型的有效样本必须一致。音频对照子集只用于诊断。模型登记默认展示采用快照原始解码配置的标准报告，其他协议保留独立报告。
 
 ### 6.3 运行目录
 
@@ -293,7 +323,7 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 | `registry.sqlite3`、`models/{run}--e000001.pt` | [registry.py](../../src/audiolab/runtime/registry.py) 登记模型、版本状态和发布历史。快照绑定配置、词表和权重 |
 | `locks/{run}.lock`、`runs/{run}/status.json` | 运行互斥、训练状态、轮次、损失、进度与异常 |
 | `runs/{run}/corpus.json`、`resume.pt` | [lineage.py](../../src/audiolab/runtime/lineage.py) 记录录音与文件摘要，沿父模型链检查数据泄漏。同目录的 `resume.pt` 保存续训状态 |
-| `runs/{run}/evaluation/` | 整集报告和 `predictions/` 下的逐曲缓存 |
+| `runs/{run}/evaluation/` | JSON 与 CSV 报告、`predictions/` 逐曲预测和 `teacher/` 逐曲统计 |
 | `catalog.json`、`jobs/{id}/` | 原曲元数据缓存、任务上传副本和生成的标准事件谱 |
 
 ## 7. 命令行与工作台接口
@@ -356,6 +386,13 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
     --output var/exports/song --package
 ```
 
+评测示例使用已登记的两个快照。确认已有缓存时可加 `--cached-only`，缺少预测或 Teacher Forcing 统计时会报告失败。
+
+```bash
+.venv/bin/python -m audiolab evaluate --model ar-01--e000100 --profile diagnostic
+.venv/bin/python -m audiolab sweep --models ar-01--e000100 ar-01--e000200 --profile standard --split val --output var/reports/ar-01
+```
+
 `infer` 写入新的输出目录。完整模型输出 `metadata.json`、`result.json`、`chart.json` 和可选的 `chart.phira.zip`。仅规划器输出元数据和 `onsets.json`。`compare` 接收两份 `audiolab.4k/1` 标准事件谱，不能直接读取 PGR 文件。
 
 ### 7.2 本机 HTTP 服务
@@ -377,7 +414,7 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 | `GET /models`、`GET /models/{id}` | 模型配置、来源和评测。`/models/history`、`/models/releases` 展示批次和发布记录 |
 | `POST /models/{id}/{action}` | `publish` 发布完整生成模型，`default` 设置唯一默认值，`archive` 归档 |
 | `GET /training`、`POST /training` | 查询实验或提交预设配方。请求体示例为 `{"run":"joint-01","recipe":"two-stage/base"}` |
-| `POST /models/{id}/evaluate`、`GET /training/tasks/{id}` | 提交验证集或测试集评测，查询实验任务。评测请求示例为 `{"split":"val","mode":"free"}` |
+| `POST /models/{id}/evaluate`、`GET /training/tasks/{id}` | 提交验证集或测试集评测，查询实验任务。评测请求示例为 `{"split":"val","mode":"free","profile":"standard"}` |
 | `POST /jobs`、`GET /jobs`、`GET /jobs/{id}` | 以 multipart 表单提交 `file`、可选模型和导出参数，查询生成记录及状态 |
 | `GET /jobs/{id}/{asset}`、`DELETE /jobs/{id}` | 读取 `audio`、`result`、`chart` 或 `package`。只能删除已结束的任务 |
 

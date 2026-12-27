@@ -18,6 +18,12 @@ _METRICS = {
     "tail_10s_recall": "tail_10s_recall",
     "gaps_over10s_at_least10ref": "gaps_over10s_at_least10ref",
     "event_f1": "event_f1_50",
+    "onset_gain_f1_50": "onset_gain_f1_50",
+    "type_jsd": "type_jsd",
+    "longest_repeat": "longest_repeat",
+    "repeat_ge_100": "repeat_ge_100",
+    "segment_coverage": "segment_coverage",
+    "holds_over_30s": "holds_over_30s",
 }
 
 

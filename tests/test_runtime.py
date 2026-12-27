@@ -128,7 +128,7 @@ def test_reuse_prediction_with_new_metrics(tiny_library, tmp_path, monkeypatch):
     assert conditional["scored"] and not conditional["errors"]
     assert len(reg.get(mid)["evaluations"]) == 1
     monkeypatch.setattr(
-        benchmark, "Predictor", lambda *args: pytest.fail("should reuse predictions")
+        benchmark.runner, "Predictor", lambda *args: pytest.fail("should reuse predictions")
     )
     rescore = benchmark.benchmark(reg, ds, mid, config=EvaluationConfig(strict_ms=20))
     assert rescore["scored"] == conditional["scored"] and not rescore["errors"]

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
+from audiolab.config.evaluation import EvaluationConfig
 from audiolab.evaluation import METRICS_VERSION
 from audiolab.inference import GENERATION_VERSION
 from audiolab.utils.files import encode, file_hash
@@ -26,13 +27,31 @@ def _report_summary(path: Path, stamp: tuple[int, int, int]):
         isinstance(report, dict)
         and report.get("split") == "val"
         and report.get("mode") == "free"
+        and report.get("complete") is True
+        and report.get("full_split") is True
+        and report.get("protocol_id")
+        and report.get("seed_results")
+        and isinstance(report.get("seed_results"), dict)
+        and isinstance(report.get("seeds"), list)
+        and set(map(str, report["seeds"])) == report["seed_results"].keys()
         and report.get("metrics_version") == METRICS_VERSION
         and report.get("generation_version") == GENERATION_VERSION
         and report.get("expected") == report.get("scored")
         and isinstance(report.get("tracks"), dict)
         and len(report["tracks"]) == report.get("scored")
         and report["tracks"]
+        and isinstance(report.get("selection"), list)
+        and all(isinstance(t, str) for t in report["selection"])
+        and set(report["selection"]) == report["tracks"].keys()
         and not report.get("errors")
+        and all(
+            isinstance(seed, dict)
+            and seed.get("complete") is True
+            and not seed.get("errors")
+            and isinstance(seed.get("tracks"), dict)
+            and seed["tracks"].keys() == report["tracks"].keys()
+            for seed in report["seed_results"].values()
+        )
         and isinstance(report.get("macro"), dict)
         and isinstance(report.get("evaluation"), dict)
         and isinstance(report.get("created"), str)
@@ -49,6 +68,11 @@ def _report_summary(path: Path, stamp: tuple[int, int, int]):
         "mode",
         "generation_version",
         "metrics_version",
+        "profile",
+        "protocol_id",
+        "seeds",
+        "support",
+        "teacher_forcing",
     )
     return {k: report.get(k) for k in keys}
 
@@ -113,8 +137,9 @@ class Registry:
                 cfg = report.get("evaluation") or {}
                 if (
                     report.get("decode") == out.get("config", {}).get("decode")
-                    and cfg.get("strict_ms") == 25
-                    and cfg.get("tolerance_ms") == 50
+                    and report["seeds"] == [out["config"]["decode"]["seed"]]
+                    and report.get("profile") == "standard"
+                    and cfg == EvaluationConfig().as_dict()
                 ):
                     out["evaluation"] = report["macro"]
                     break

@@ -1,0 +1,21 @@
+[evaluation]
+profile = "standard"
+dimensions = ["audio", "rhythm", "arrangement", "stability", "completeness"]
+strict_ms = 25
+tolerance_ms = 50
+extra_ms = [100]
+dense_ms = 125
+rest_ms = 1000
+shift_trials = 64
+window_events = 64
+window_stride = 16
+repeat_lengths = [8, 16, 32, 64, 100]
+ngram_sizes = [2, 3, 4, 8]
+tail_seconds = 10
+gap_seconds = 10
+hold_duration_seconds = [10, 20, 30]
+segment_seconds = 10
+teacher_forcing = true
+audio_shift_seconds = 1.0
+mask_fraction = 0.2
+conditions = ["matched"]

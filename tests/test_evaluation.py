@@ -93,7 +93,7 @@ def test_micro_and_macro_differ_and_empty_support_is_explicit():
 
 def test_config():
     assert (
-        EvaluationConfig.load(Path(__file__).parents[1] / "configs/evaluation/4k.toml")
+        EvaluationConfig.load(Path(__file__).parents[1] / "configs/evaluation/standard.toml")
         == EvaluationConfig()
     )
     with pytest.raises(ValueError):
