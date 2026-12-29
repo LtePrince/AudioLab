@@ -87,4 +87,9 @@ class Recipe:
 
     def as_dict(self):
         # Keep the serialized model self contained; verify width when reading.
-        return asdict(self)
+        values = asdict(self)
+        if isinstance(self.model, EventARConfig) and not self.model.requires_difficulty:
+            # The serialized model is part of the architecture ID of existing runs.
+            for key in ("difficulty_embedding", "difficulty_fusion", "difficulty_dim"):
+                del values["model"][key]
+        return values

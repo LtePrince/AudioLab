@@ -85,6 +85,7 @@ class Song:
             charter=self.metadata.get("Charter", ""),
             level=level.get("level", ""),
             difficulty=level.get("difficulty", 0),
+            has_difficulty="difficulty" in level,
             bpm=bpm,
             offset=source.offset,
             duration=source.duration,
@@ -188,7 +189,7 @@ class Catalog:
         song = self.get(key)
         stamp = self._identity(song)
         with self.lock:
-            if stamp not in self._summaries:
+            if "has_difficulty" not in self._summaries.get(stamp, {}):
                 self._summaries[stamp] = song.describe()
             return self._summaries[stamp]
 

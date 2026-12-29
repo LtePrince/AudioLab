@@ -138,6 +138,8 @@ def _execute(
             reg, model, recipe, vocab, base["id"], encoder_only=bool(encoder_from)
         )
         parent = dict(id=base["id"], sha256=base["sha256"], encoder_only=bool(encoder_from))
+    if stage == "ar" and not resume:
+        task.fit_difficulty(model, corpus.subset("train"))
     task.configure(model, recipe.loss, recipe.train.freeze_encoder)
     model.to(device)
     optimizer = optimizer_for(model, recipe.train)

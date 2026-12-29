@@ -30,3 +30,4 @@ class EventARSample(AudioSample):
     known: tuple[bool, ...]
     has_attack: tuple[bool, ...]
     can_stop: tuple[bool, ...]
+    difficulty: float | None = None

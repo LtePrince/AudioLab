@@ -45,6 +45,7 @@ def _cohort(report: BenchmarkReport) -> tuple:
         "mismatched_tracks",
         "audio_selection",
         "teacher_selection",
+        "target_difficulties",
         "evaluation",
         "decode",
     )

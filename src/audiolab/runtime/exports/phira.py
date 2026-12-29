@@ -14,7 +14,7 @@ from audiolab.utils.constants import AUDIO_EXTENSIONS
 from audiolab.utils.files import atomic_file, encode, ensure_space
 
 
-def _archive(stream, chart, audio, bpm, title):
+def _archive(stream, chart, audio, bpm, title, difficulty):
     suffix = audio.suffix.lower()
     if suffix not in AUDIO_EXTENSIONS:
         raise ValueError("Unsupported Phira audio extension")
@@ -22,7 +22,7 @@ def _archive(stream, chart, audio, bpm, title):
     metadata = dict(
         name=title or audio.stem,
         level="4K",
-        difficulty=0.0,
+        difficulty=0.0 if difficulty is None else difficulty,
         charter="AudioLab",
         composer="Unknown",
         illustrator="AudioLab",
@@ -53,14 +53,27 @@ def _archive(stream, chart, audio, bpm, title):
 
 
 def write_phira(
-    path: Path, chart: Chart, audio: Path, *, bpm: float = 120.0, title: str | None = None
+    path: Path,
+    chart: Chart,
+    audio: Path,
+    *,
+    bpm: float = 120.0,
+    title: str | None = None,
+    difficulty: float | None = None,
 ):
     ensure_space(path.parent, audio.stat().st_size)
     with atomic_file(path) as stream:
-        _archive(stream, chart, audio, bpm, title)
+        _archive(stream, chart, audio, bpm, title, difficulty)
 
 
-def pack_phira(chart: Chart, audio: Path, *, bpm: float = 120.0, title: str | None = None) -> bytes:
+def pack_phira(
+    chart: Chart,
+    audio: Path,
+    *,
+    bpm: float = 120.0,
+    title: str | None = None,
+    difficulty: float | None = None,
+) -> bytes:
     stream = BytesIO()
-    _archive(stream, chart, audio, bpm, title)
+    _archive(stream, chart, audio, bpm, title, difficulty)
     return stream.getvalue()

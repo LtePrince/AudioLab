@@ -62,16 +62,20 @@ def write_csv(path: Path, report: BenchmarkReport) -> None:
     rows = list(_rows(report))
     metrics = sorted({name for _, row in rows for name in row})
     identity = [_cell(report.get(key)) for key in _IDENTITY]
+    targets = report.get("target_difficulties")
+    columns = (*_INDEX, "target_difficulty") if targets is not None else _INDEX
     with atomic_file(path) as stream:
         text = TextIOWrapper(stream, encoding="utf-8-sig", newline="")
         try:
             writer = csv.writer(text)
-            writer.writerow([*_IDENTITY, *_INDEX, *metrics])
+            writer.writerow([*_IDENTITY, *columns, *metrics])
             for index, row in rows:
+                if targets is not None:
+                    index["target_difficulty"] = targets.get(index.get("track"))
                 writer.writerow(
                     [
                         *identity,
-                        *(_cell(index.get(key)) for key in _INDEX),
+                        *(_cell(index.get(key)) for key in columns),
                         *(row.get(k) for k in metrics),
                     ]
                 )

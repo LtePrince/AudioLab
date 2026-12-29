@@ -164,10 +164,11 @@ def create_app(
         model_id: Annotated[str | None, Form()] = None,
         density: Annotated[float, Form()] = 1.0,
         bpm: Annotated[float, Form()] = 120.0,
+        difficulty: Annotated[float | None, Form()] = None,
     ):
         if density != 1:
             raise ValueError("These models generate at a fixed density of 1.0")
-        return jobs.enqueue(file.file, file.filename or "", model_id, bpm)
+        return jobs.enqueue(file.file, file.filename or "", model_id, bpm, difficulty=difficulty)
 
     @app.get(_PREFIX + "/jobs/{job_id}")
     def get_job(job_id: str):
@@ -200,7 +201,14 @@ def create_app(
         with NamedTemporaryFile(dir=jobs.root, delete=False) as temp:
             path = Path(temp.name)
         try:
-            write_phira(path, chart, audio, bpm=job["bpm"], title=Path(job["filename"]).stem)
+            write_phira(
+                path,
+                chart,
+                audio,
+                bpm=job["bpm"],
+                title=Path(job["filename"]).stem,
+                difficulty=job["difficulty"],
+            )
             return FileResponse(
                 path,
                 filename="chart.phira.zip",

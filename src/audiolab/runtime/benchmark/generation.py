@@ -40,8 +40,14 @@ def generate(
             return two_stage.predict_onsets(predictor.model, audio, decode), None
         if stage == "ar":
             traces = []
+            conditioned = predictor.recipe.model.requires_difficulty
             chart = e2e_ar.generate(
-                predictor.model, audio, predictor.tokenizer, decode, on_finish=traces.append
+                predictor.model,
+                audio,
+                predictor.tokenizer,
+                decode,
+                difficulty=track.difficulty if conditioned else None,
+                on_finish=traces.append,
             )
             return chart, traces[0]
         return two_stage.generate(predictor.model, audio, decode, onsets=onsets), None

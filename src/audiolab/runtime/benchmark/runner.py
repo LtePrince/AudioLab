@@ -19,12 +19,12 @@ from audiolab.types.evaluation import (
     EvaluationSample,
     SeedResult,
 )
-from audiolab.utils.datasets import open_index, read_chart, verify_audio
+from audiolab.utils.datasets import open_index, read_chart, validate_difficulty, verify_audio
 from audiolab.utils.files import digest, ensure_space
 
 from ..lineage import check_split
 from ..predict import Predictor
-from ..registry import now
+from ..registry import now, requires_difficulty
 from .cache import ABLATION_VERSION, TEACHER_VERSION, BenchmarkCache, intervention
 from .generation import generate
 
@@ -64,6 +64,12 @@ class _Session:
     predictor: Callable[[], Predictor]
     split_tracks: tuple[Track, ...]
 
+    def control(self, track, name, other):
+        key = intervention(name, self.config, other)
+        if self.protocol.target_difficulties is not None:
+            key["target_difficulty"] = self.protocol.target_difficulties[track.id]
+        return key
+
     def observe(self, track):
         verify_audio(track)
         ref = read_chart(track)
@@ -80,7 +86,7 @@ class _Session:
             for name, other in conditions.items():
                 teachers[name] = self.store.teacher(
                     track,
-                    intervention(name, self.config, other),
+                    self.control(track, name, other),
                     lambda name=name, other=other: evaluate_teacher(
                         self.predictor(), track, condition=name, other=other, config=self.config
                     ),
@@ -97,7 +103,7 @@ class _Session:
                 track,
                 protocol.mode,
                 decode,
-                intervention(name, config, other),
+                self.control(track, name, other),
                 lambda name=name, other=other: generate(
                     self.predictor(),
                     track,
@@ -194,8 +200,9 @@ def benchmark(
     selection=None,
     teacher_full_split=False,
     cached_only=False,
+    difficulty: float | None = None,
 ) -> BenchmarkReport:
-    """Score a split or explicit panel. Teacher observations never depend on decode seeds."""
+    """Condition on each reference difficulty or override it for a controlled experiment."""
     if mode not in {"free", "conditional"}:
         raise ValueError("Invalid evaluation mode")
     corpus = open_index(manifest)
@@ -221,6 +228,21 @@ def benchmark(
         paired = tuple(sorted(selected, key=digest)[: config.audio_limit])
     teacher = config.teacher_forcing and supports_teacher(item["stage"])
     observed = split_tracks if teacher and teacher_full_split else tracks
+    conditioned = requires_difficulty(item)
+    targets = None
+    if difficulty is not None:
+        difficulty = validate_difficulty(difficulty, required=conditioned)
+        # The substituted tracks drive both teacher forcing and generation. Keep the
+        # original split intact for audio controls and reference difficulty bands.
+        observed = tuple(replace(track, difficulty=difficulty) for track in observed)
+        targets = {track.id: difficulty for track in observed}
+    elif conditioned:
+        targets = {}
+        for track in observed:
+            try:
+                targets[track.id] = validate_difficulty(track.difficulty, required=True)
+            except ValueError as exc:
+                raise ValueError(f"{track.id}: {exc}") from exc
     protocol = EvaluationProtocol(
         metrics_version=METRICS_VERSION,
         generation_version=GENERATION_VERSION,
@@ -236,6 +258,7 @@ def benchmark(
         teacher_selection=tuple(t.id for t in observed) if teacher else (),
         teacher_version=TEACHER_VERSION if teacher else None,
         ablation_version=ABLATION_VERSION if paired else None,
+        target_difficulties=targets,
     )
     root = reg.folder(item["run"]) / "evaluation"
     ensure_space(root)
@@ -247,16 +270,21 @@ def benchmark(
 
     session = _Session(protocol, config, decode, store, predictor, split_tracks)
     seed_results, teacher_rows, replacements, errors = session.run(observed)
-    return _report(session, tracks, seed_results, teacher_rows, replacements, errors)
+    # Keep overrides out of the registry's official validation-score lookup.
+    output = root if difficulty is None else root / "difficulty-overrides"
+    return _report(session, tracks, seed_results, teacher_rows, replacements, errors, output)
 
 
-def _report(session, tracks, seed_results, teacher_rows, replacements, errors) -> BenchmarkReport:
+def _report(
+    session, tracks, seed_results, teacher_rows, replacements, errors, output
+) -> BenchmarkReport:
     store, protocol = session.store, session.protocol
     totals = combine_seeds(seed_results)
     difficulties = {t.id: t.difficulty for t in tracks}
     if errors:
         totals.update(macro={}, micro={}, support={}, stability={})
-    identity = dict(id=store.model_id, sha256=store.sha256, protocol_id=digest(asdict(protocol)))
+    settings = protocol.as_dict()
+    identity = dict(id=store.model_id, sha256=store.sha256, protocol_id=digest(settings))
     name = f"{store.model_id}-{protocol.split}-{protocol.dataset}-{digest(identity)[:16]}"
     # A failed retry must not overwrite a complete report.
     if errors:
@@ -269,7 +297,7 @@ def _report(session, tracks, seed_results, teacher_rows, replacements, errors) -
         )
     report = dict(
         **identity,
-        **asdict(protocol),
+        **settings,
         profile=session.config.profile,
         created=now(),
         full_split=len(tracks) == len(session.split_tracks),
@@ -287,6 +315,6 @@ def _report(session, tracks, seed_results, teacher_rows, replacements, errors) -
         else {},
         **totals,
     )
-    write_csv(store.root / f"{name}.csv", report)
-    write_report(store.root / f"{name}.json", report)
+    write_csv(output / f"{name}.csv", report)
+    write_report(output / f"{name}.json", report)
     return report

@@ -69,10 +69,16 @@ def parser():
     source.add_argument("--snapshot", type=Path)
     pred.add_argument("--output", type=Path, required=True)
     pred.add_argument("--bpm", type=float, default=120.0, help="PGR output clock only")
+    pred.add_argument(
+        "--difficulty", type=float, help="Target rating for difficulty-conditioned AR checkpoints"
+    )
     pred.add_argument("--package", action="store_true")
     _decoding(pred)
     bench = cmds.add_parser("evaluate", help="Run or rescore a complete split")
     bench.add_argument("--model", required=True)
+    bench.add_argument(
+        "--difficulty", type=float, help="Override reference ratings for conditioned AR evaluation"
+    )
     sweep = cmds.add_parser("sweep", help="Compare checkpoints under one protocol")
     sweep.add_argument("--models", nargs="+", required=True)
     sweep.add_argument("--output", type=Path, required=True)
@@ -161,6 +167,7 @@ def run(args):
             args.audio,
             args.output,
             bpm=args.bpm,
+            difficulty=args.difficulty,
             package=args.package,
             decode=_decode(args, predictor.recipe.decode),
         )
@@ -229,9 +236,10 @@ def run(args):
             config=config,
             mode=args.mode,
             decode=_decode(args, base),
+            difficulty=args.difficulty,
             cached_only=args.cached_only,
         )
-        return {
+        summary = {
             k: report[k]
             for k in (
                 "id",
@@ -250,6 +258,9 @@ def run(args):
                 "seeds",
             )
         }
+        if "target_difficulties" in report:
+            summary["target_difficulties"] = report["target_difficulties"]
+        return summary
     if act == "models":
         return reg.list()
     if act == "runs":

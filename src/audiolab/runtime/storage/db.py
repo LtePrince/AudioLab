@@ -27,6 +27,7 @@ def initialize(home: Path):
     with connect(home) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript("""
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS models (
                 id TEXT PRIMARY KEY, run TEXT NOT NULL, epoch INTEGER NOT NULL,
                 sha256 TEXT NOT NULL, summary TEXT NOT NULL, created TEXT NOT NULL,
@@ -44,6 +45,9 @@ def initialize(home: Path):
                 filename TEXT NOT NULL, audio_sha256 TEXT NOT NULL, bpm REAL NOT NULL,
                 created_at TEXT NOT NULL, duration REAL NOT NULL, note_count INTEGER,
                 status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed')),
-                progress REAL NOT NULL, error TEXT
+                progress REAL NOT NULL, error TEXT, difficulty REAL
             );
         """)
+        # Hold the write lock across inspection and migration when servers start together.
+        if not any(row["name"] == "difficulty" for row in db.execute("PRAGMA table_info(jobs)")):
+            db.execute("ALTER TABLE jobs ADD COLUMN difficulty REAL")

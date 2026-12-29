@@ -221,6 +221,7 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 | [corpus/vocabulary.toml](../../configs/corpus/vocabulary.toml) | 词频、覆盖录音数、风格和词表上限 |
 | [training/common/base.toml](../../configs/training/common/base.toml) | 音频、加载预算、优化器和通用解码参数 |
 | [training/e2e-ar/1000.toml](../../configs/training/e2e-ar/1000.toml) | 复用双动作基线的训练参数，每轮验证、每 20 轮保存一份权重 |
+| [training/e2e-ar/adaln.toml](../../configs/training/e2e-ar/adaln.toml) | 继承 E2E AR 基础配方，加入连续谱面定数和 Decoder AdaLN，默认 50 轮、每 5 轮保存 |
 | [training/encoders/lfr.toml](../../configs/training/encoders/lfr.toml) | 默认拼接 4 帧，每 2 帧取一次。编码器 128 维、4 头、3 层 |
 | [two-stage.toml](../../configs/two-stage.toml)、[e2e-ar.toml](../../configs/e2e-ar.toml) | 选择模型、训练目标和解码策略。`smoke.toml` 与 `smoke-ar.toml` 提供小规模测试配置 |
 | [evaluation/](../../configs/evaluation/) | 标准、诊断和完整评测，控制容差、窗口、随机种子及音频对照 |
@@ -265,6 +266,25 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 - [解码配置](../../configs/training/e2e-ar/base.toml) 默认 `sample_time = true`。从第一步起，每步用一个随机分位点从受可用时长约束的[混合对数正态分布](../../src/audiolab/model/distributions.py)中抽取正间隔。事件选择由 `sample` 控制，默认在合法词条中取最高分。两条随机数流由同一请求种子分别构造，固定种子可复现。温度调整采样分支的混合权重或词条分数。
 - `infer` 和 `evaluate` 可用 `--seed 43` 换一条采样序列，`--sample` 开启动作与 EOS 抽样，`--no-sample-time` 让每一步使用固定分位数（默认中位数）。含 EOS 的词表可以复用。旧的 25 维时间头与当前模型形状不同，需重新训练。生成缓存版本为 3。
 
+#### 可选的定数条件
+
+v1 的 `[model]` 可以省略全部定数字段。此时使用原始 LayerNorm，保存配置也省略这些字段，现有架构 ID、参数键和推理输入保持不变。v2 在 [adaln.toml](../../configs/training/e2e-ar/adaln.toml) 中启用以下组合。能力由模型配置决定，实验名不参与判断。
+
+```toml
+[model]
+difficulty_embedding = "mlp"
+difficulty_fusion = "adaln"
+difficulty_dim = 32
+```
+
+1. `Track.difficulty` 取原谱定数，`EventARBatch.difficulty` 每条样本一个数，形状为 `[B]`。启用条件时，加载器提前检查该划分的定数，`inspect` 检查全部划分。缺失、负数或无法表示为有限 float32 的值会触发带曲目 ID 的错误。
+2. [difficulty_stats](../../src/audiolab/training/data/difficulty.py) 只读取训练谱面的定数，计算均值和总体标准差。标准差为零时除数取 1。新实验在加载父模型后拟合，`decoder.difficulty.mean` 和 `std` 作为非训练张量随快照保存。续训、验证和推理都复用这两个值。
+3. [DifficultyEmbedding](../../src/audiolab/model/conditioning/difficulty.py) 将 `(定数 − 均值) / 标准差` 输入 `Linear(1, 32) → SiLU → Linear(32, 32)`。每个 [DecoderBlock](../../src/audiolab/model/e2e_ar/decoder.py) 独立使用一个零初始化的 `Linear(32, 6 × D)`，将输出分配给自注意力、音频交叉注意力和前馈网络三个子层。
+4. 每个子层的 [AdaLN](../../src/audiolab/model/conditioning/adaln.py) 在残差分支入口计算 `(1 + scale) × LayerNorm(x) + shift`。LayerNorm 不含可学习的仿射参数，每首谱面的三组缩放与偏移沿时间维共享。初始调制为零。默认 3 层、宽度 128，共 9 处调制。音频编码、历史时钟、最终归一化、时间头、动作与 EOS 头及损失函数沿用 v1。
+5. 训练时整段前缀共用一次计算。逐步推理在 `create_cache` 时计算各层调制并存入当前请求的 `DecodeCache`，跨步复用。要改变目标定数，需要创建新请求。
+
+使用单动作词表的 284 个普通词条时，v1 有 1,597,522 个参数，v2 有 1,672,370 个，增加 74,848 个。两版可共用语料、划分和词表。完整权重按各自配置严格加载。跨版本复用声学编码器可以使用 `--encoder-from`，完整模型初始化和续训仍要求架构一致。
+
 ## 6. 实验、评测与存储
 
 ### 6.1 训练与恢复
@@ -294,7 +314,7 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 
 ### 6.2 预测与评分
 
-[Predictor](../../src/audiolab/runtime/predict.py) 从登记表或独立快照还原模型、配方和词表。推理复用音频提取和音频组批。`free` 只输入录音，`conditional` 为完整两阶段模型额外提供参考取音。规划器单独调用 `onsets` 返回时刻列表。
+[Predictor](../../src/audiolab/runtime/predict.py) 从登记表或独立快照还原模型、配方和词表。推理复用音频提取和音频组批。`free` 由模型自行决定取音和动作，AdaLN 权重额外需要定数。`conditional` 为完整两阶段模型提供参考取音。规划器单独调用 `onsets` 返回时刻列表。
 
 [benchmark](../../src/audiolab/runtime/benchmark/runner.py) 负责一次实验。它核对数据指纹、划分和父模型训练记录，按曲目准备参考谱及音频对照。每首曲目先收集各音频条件的 Teacher Forcing 数据，再按种子自由生成或条件生成。只有遇到缓存缺口才加载权重。指定 `--cached-only` 后禁止加载模型。
 
@@ -317,6 +337,8 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 [match_times](../../src/audiolab/utils/charts/alignment.py) 在容差内一对一匹配，先最大化命中数，再最小化总绝对时间误差。只需命中数时使用 [matching](../../src/audiolab/utils/evaluation/matching.py)。完整长按要求同轨起止两端均命中。拍点对齐要求样本同时提供 BPM 和节拍原点，当前语料里的导出时钟无法确定真实节拍原点。仅规划器快照评测起音节奏和起音覆盖。
 
 #### 协议、缓存和报告
+
+AdaLN 评测默认取各参考谱的定数，`evaluate --difficulty 14.7` 可将所选谱面统一设为 14.7。自由生成、Teacher Forcing 和音频干预共用目标，错配录音时依然使用原曲的定数。预测和 Teacher Forcing 的缓存键都包含目标。JSON 协议以 `target_difficulties` 记录逐曲目标，CSV 的 `difficulty` 和 `target_difficulty` 分别保存原谱和目标定数。分组统计始终使用原谱值。覆盖目标的报告写入 `evaluation/difficulty-overrides/`，与正式验证报告分开。v1 保留原评测协议和缓存键。
 
 | 配置 | 种子 | 音频条件 |
 | --- | --- | --- |
@@ -407,6 +429,23 @@ cmp datasets/corpora/4k_v1/splits.json datasets/corpora/4k_single_v1/splits.json
 
 四轨投影、语料和词表命令各自支持 `--config`。CLI 的 `train`、`inspect` 和 `evaluate` 统一使用 `--corpus` 指定语料。调整动作上限后，即使划分完全一致，投影指纹也会改变。原词表和原实验的 `--resume` 都无法通过校验。做对照实验时，使用新的实验名和单动作词表，沿用原训练配方从头训练。
 
+检查 AdaLN 单动作语料时可以直接使用现有清单和词表。下面的命令只检查数据并输出定数统计。
+
+```bash
+.venv/bin/python -m audiolab inspect --config configs/training/e2e-ar/adaln.toml \
+    --corpus datasets/corpora/4k_single_v1 \
+    --vocabulary datasets/vocabularies/4k_single_v1_full
+```
+
+有 AdaLN 权重后，`infer` 必须指定目标，`evaluate` 默认逐曲取原谱值。以下示例中 `$MODEL_ID` 指向已登记的 AdaLN 单动作权重。v1 和两阶段权重均省略 `--difficulty`。
+
+```bash
+.venv/bin/python -m audiolab infer song.ogg --model "$MODEL_ID" --difficulty 14.7 \
+    --output var/exports/song-14.7 --package
+.venv/bin/python -m audiolab evaluate --model "$MODEL_ID" --corpus datasets/corpora/4k_single_v1 \
+    --split val --mode free
+```
+
 单谱预览与离线增强可按需执行。扩充训练集时，`build_corpus --splits` 可从指定的语料目录、清单或 `splits.json` 固定已有曲目的归属。下面的增强示例使用当前 `4k_v1` 划分。
 
 ```bash
@@ -460,7 +499,7 @@ cmp datasets/corpora/4k_v1/splits.json datasets/corpora/4k_single_v1/splits.json
 | `POST /models/{id}/{action}` | `publish` 发布完整生成模型，`default` 设置唯一默认值，`archive` 归档 |
 | `GET /training`、`POST /training` | 查询实验或提交预设配方。请求体示例为 `{"run":"joint-01","recipe":"two-stage/base"}` |
 | `POST /models/{id}/evaluate`、`GET /training/tasks/{id}` | 提交验证集或测试集评测，查询实验任务。评测请求示例为 `{"split":"val","mode":"free","profile":"standard"}` |
-| `POST /jobs`、`GET /jobs`、`GET /jobs/{id}` | 以 multipart 表单提交 `file`、可选模型和导出参数，查询生成记录及状态 |
+| `POST /jobs`、`GET /jobs`、`GET /jobs/{id}` | 以 multipart 表单提交 `file`、`model_id`、`bpm` 和适用的 `difficulty`，查询生成记录及状态 |
 | `GET /jobs/{id}/{asset}`、`DELETE /jobs/{id}` | 读取 `audio`、`result`、`chart` 或 `package`。只能删除已结束的任务 |
 
 `GET /models`、`GET /models/{id}` 和 `GET /training` 都返回 `architecture_key` 和 `version`。架构键取技术路线、训练阶段、模型配置和音频配置的稳定摘要，跨数据集和词表保持一致。权重的 `architecture_id` 取模型配置、音频配置和词表指纹的摘要，`version` 为该摘要的前 10 位。工作台按路线、阶段、架构名和 `version` 分列版本，再按 `run` 展示训练批次。同一批次断点续训时沿用原有的 `run`。
@@ -469,7 +508,9 @@ cmp datasets/corpora/4k_v1/splits.json datasets/corpora/4k_single_v1/splits.json
 
 `GET /training` 的每条记录还提供 `dataset_name`。服务用 `plan.dataset` 完整指纹匹配 `datasets/corpora/*/manifest.json` 中的 `fingerprint`，唯一匹配时返回语料目录名。缺失或损坏的清单会跳过。没有匹配或有多份匹配时返回 `null`，仍可用 `plan.dataset` 区分语料。服务缓存清单指纹，轮询时复用未变化的清单信息。
 
-[api/training.py](../../src/audiolab/api/training.py) 用独立线程串行运行训练和评测。受理时返回 HTTP 202，正忙时返回 409，进程内保留最近 128 条任务状态。训练记录和评测报告持久化在实验目录。
+[api/training.py](../../src/audiolab/api/training.py) 用独立线程串行运行训练和评测。受理时返回 HTTP 202，正忙时返回 409，进程内保留最近 128 条任务状态。训练记录和评测报告持久化在实验目录。HTTP 训练配方 `e2e-ar/adaln` 使用服务默认语料。指定单动作语料和词表时使用 CLI。HTTP 评测按模型的数据集指纹查找唯一匹配的本地语料，找不到时沿用默认语料。评测请求可选 `difficulty` 字段覆盖 AdaLN 目标。
+
+工作台根据 `config.model.difficulty_fusion` 是否为 `adaln` 启用“目标定数”。曲库的 `has_difficulty` 用于区分缺失和真实的 0。`POST /jobs` 对 AdaLN 要求有效定数，对其他权重拒绝显式定数，校验失败返回 HTTP 422。`density` 保留固定值 1。首次打开旧数据库时在事务中增加可空的 `jobs.difficulty`，历史任务为 `null`。目标值随任务保存，命令行导出的 `metadata.json` 和 Phira 曲包的 `info.yml` 也记录该值。
 
 [runtime/jobs.py](../../src/audiolab/runtime/jobs.py) 在提交时确定模型版本，用 SQLite 记录 `queued → running → completed / failed`。每个运行目录只有一个推理工作线程，重启时将未完成的 `running` 任务重新入队。[exports/phira.py](../../src/audiolab/runtime/exports/phira.py) 将录音、PGR、占位曲绘和 `info.yml` 打包，回读检查 CRC、元数据、时刻和同步动作。
 
@@ -486,3 +527,5 @@ cmp datasets/corpora/4k_v1/splits.json datasets/corpora/4k_single_v1/splits.json
 ```
 
 完整测试用 `.venv/bin/python -m pytest -q` 运行。[tiny_library](../../tests/conftest.py) 在临时目录合成原谱，依次验证批量投影、划分与词表构建，供训练、评测和 API 测试读取。
+
+[test_adaln.py](../../tests/test_adaln.py) 校验 v1 配方、定数归一化、调制梯度和不同请求的增量解码。[test_benchmark_diagnostics.py](../../tests/test_benchmark_diagnostics.py) 验证各项对照使用相同目标，切换定数后缓存和报告彼此独立。[test_api.py](../../tests/test_api.py) 覆盖数据库升级、CLI、队列和导出。

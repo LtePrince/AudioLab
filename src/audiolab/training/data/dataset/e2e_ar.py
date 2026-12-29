@@ -11,7 +11,7 @@ class EventARDataset(BaseDataset[EventARSample]):
         self.tokenizer = tokenizer
 
     def __getitem__(self, index):
-        _, audio, chart = self._pair(index)
+        track, audio, chart = self._pair(index)
         held = frozenset()
         can_stop = [True]
         attacks = []
@@ -29,4 +29,5 @@ class EventARDataset(BaseDataset[EventARSample]):
             tuple(i != self.tokenizer.unknown for i in ids),
             tuple(attacks),
             tuple(can_stop),
+            difficulty=track.difficulty,
         )

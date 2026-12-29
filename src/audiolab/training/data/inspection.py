@@ -10,6 +10,8 @@ from audiolab.types.charts import onset_times
 from audiolab.types.datasets import SPLITS
 from audiolab.utils.datasets import load_vocabulary, open_index, read_chart, verify_audio
 
+from .difficulty import chart_rating, difficulty_stats
+
 
 def inspect_dataset(
     path: Path, recipe: Recipe, vocabulary: Path | None = None, verify: bool = False
@@ -18,7 +20,10 @@ def inspect_dataset(
     tables = {key: Counter() for key in SPLITS}
     vocab = load_vocabulary(vocabulary, corpus) if vocabulary else None
     tokenizer = EventTokenizer(vocab) if vocab else None
+    conditioned = recipe.loss.stage == "ar" and recipe.model.requires_difficulty
     for track in corpus.tracks:
+        if conditioned:
+            chart_rating(track)
         if verify:
             verify_audio(track)
         stats = tables[track.split]
@@ -48,10 +53,14 @@ def inspect_dataset(
         else:
             size = len(chart.events)
         stats["over_event_limit"] += size > recipe.decode.max_events
-    return dict(
+    result = dict(
         dataset=corpus.fingerprint,
         stage=recipe.loss.stage,
         partitions=tables,
         vocab_size=len(vocab) if vocab else None,
         audio_verified=verify,
     )
+    if conditioned:
+        mean, std = difficulty_stats(corpus.subset("train"))
+        result["difficulty"] = dict(mean=mean, std=std)
+    return result

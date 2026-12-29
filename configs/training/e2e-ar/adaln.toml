@@ -1,0 +1,6 @@
+extends = "base.toml"
+
+[model]
+difficulty_embedding = "mlp"
+difficulty_fusion = "adaln"
+difficulty_dim = 32

@@ -45,8 +45,11 @@ def evaluate_teacher(
 
     extractor = ConditionedExtractor(predictor.extractor, track, config, condition, other)
     data = EventARDataset((track,), extractor, tokenizer=predictor.tokenizer)
+    collate = EventARCollator(
+        predictor.tokenizer.bos, requires_difficulty=predictor.recipe.model.requires_difficulty
+    )
     with torch.inference_mode():
-        batch = EventARCollator(predictor.tokenizer.bos)([data[0]])
+        batch = collate([data[0]])
         return _evaluate_batch(predictor, to_device(batch, predictor.device))
 
 

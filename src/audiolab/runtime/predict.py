@@ -7,6 +7,7 @@ import torch
 from audiolab.model.frontend import LogMelExtractor, batch_audio
 from audiolab.model.tokenizer import EventTokenizer
 from audiolab.runtime.device import device_for, to_device
+from audiolab.utils.datasets import validate_difficulty
 
 from . import checkpoints
 
@@ -46,7 +47,12 @@ class Predictor:
         return predict_onsets(self.model, self.audio(path), decode or self.recipe.decode)
 
     @torch.inference_mode()
-    def __call__(self, path, decode=None, *, onsets=None):
+    def __call__(self, path, decode=None, *, onsets=None, difficulty: float | None = None):
+        # Reject inconsistent requests before opening the recording.
+        difficulty = validate_difficulty(
+            difficulty,
+            required=self.tokenizer is not None and self.recipe.model.requires_difficulty,
+        )
         if self.item["stage"] == "planner":
             raise ValueError("Use onsets() for a planner snapshot")
         settings = decode or self.recipe.decode
@@ -55,7 +61,9 @@ class Predictor:
                 raise ValueError("AR does not take planner cues")
             from audiolab.inference.e2e_ar import generate
 
-            return generate(self.model, self.audio(path), self.tokenizer, settings)
+            return generate(
+                self.model, self.audio(path), self.tokenizer, settings, difficulty=difficulty
+            )
         from audiolab.inference.two_stage import generate
 
         return generate(self.model, self.audio(path), settings, onsets=onsets)

@@ -14,9 +14,9 @@ from pydantic import BaseModel, ConfigDict
 
 from audiolab.config import Recipe
 from audiolab.config.evaluation import EvaluationConfig
-from audiolab.runtime.registry import now
+from audiolab.runtime.registry import now, requires_difficulty
 from audiolab.runtime.storage.db import identifier
-from audiolab.utils.datasets import default_corpus, vocabulary_for
+from audiolab.utils.datasets import default_corpus, validate_difficulty, vocabulary_for
 from audiolab.utils.files import read_object
 from audiolab.utils.log import get_logger
 
@@ -36,6 +36,7 @@ class TrainingRequest(BaseModel):
         "two-stage/arranger",
         "two-stage/smoke",
         "e2e-ar/base",
+        "e2e-ar/adaln",
         "e2e-ar/smoke",
         "smoke",
         "smoke-ar",
@@ -50,6 +51,7 @@ class EvaluationRequest(BaseModel):
     split: Literal["val", "test"] = "val"
     profile: Literal["standard", "diagnostic", "full"] = "standard"
     mode: Literal["free", "conditional"] = "free"
+    difficulty: float | None = None
 
 
 class Operations:
@@ -81,6 +83,7 @@ class Operations:
                         "support",
                         "stability",
                         "by_difficulty",
+                        "target_difficulties",
                     ):
                         if key in result:
                             extra[key] = result[key]
@@ -189,16 +192,21 @@ def training_routes(reg, device, datasets: Path, configs: Path, tasks: Operation
         item = reg.get(model_id)
         if request.mode == "conditional" and item["stage"] not in ("joint", "arranger"):
             raise ValueError("Only arrangers support supplied onset times")
+        if request.difficulty is not None:
+            validate_difficulty(request.difficulty, required=requires_difficulty(item))
+        metadata = _dataset_metadata(corpus.parent).get(item["dataset"])
+        evaluation_corpus = corpus.parent / metadata["name"] if metadata else corpus
         return tasks.submit(
             "evaluate",
             model_id,
             benchmark,
             reg,
-            corpus,
+            evaluation_corpus,
             model_id,
             device,
             split=request.split,
             mode=request.mode,
+            difficulty=request.difficulty,
             config=EvaluationConfig.preset(request.profile, configs / "evaluation"),
         )
 

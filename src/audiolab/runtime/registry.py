@@ -19,6 +19,11 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def requires_difficulty(item: dict) -> bool:
+    """Read a registered model's input contract without loading its weights."""
+    return item["stage"] == "ar" and item["config"]["model"].get("difficulty_fusion") == "adaln"
+
+
 @lru_cache(maxsize=512)
 def _report_summary(path: Path, stamp: tuple[int, int, int]):
     """Retain small summaries across status polls. File replacement changes the cache key."""

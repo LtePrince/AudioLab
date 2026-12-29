@@ -50,6 +50,7 @@ class EventARBatch:
     known: Tensor
     has_attack: Tensor
     can_stop: Tensor  # B,N+1 prefix boundaries, including final boundary
+    difficulty: Tensor | None = None  # B, one original rating per chart
 
 
 @dataclass(frozen=True, slots=True)

@@ -32,9 +32,11 @@ class EventAR(nn.Module):
         return self.encoder(audio)
 
     @torch.no_grad()
-    def create_cache(self, memory: AudioMemory, capacity: int) -> DecodeCache:
+    def create_cache(
+        self, memory: AudioMemory, capacity: int, *, difficulty: Tensor | None = None
+    ) -> DecodeCache:
         return self.decoder.init_cache(
-            memory, capacity, self.event_head.evidence.project(memory.hidden)
+            memory, capacity, self.event_head.evidence.project(memory.hidden), difficulty=difficulty
         )
 
     def decode_prefix(
@@ -44,8 +46,10 @@ class EventAR(nn.Module):
         history_times: Tensor,
         durations: Tensor,
         cache: DecodeCache | None = None,
+        *,
+        difficulty: Tensor | None = None,
     ) -> Tensor:
-        return self.decoder(memory, history, history_times, durations, cache)
+        return self.decoder(memory, history, history_times, durations, cache, difficulty=difficulty)
 
     def predict_time(self, hidden: Tensor) -> GapDistribution:
         return self.time_head(hidden)
@@ -63,9 +67,17 @@ class EventAR(nn.Module):
         )
 
     def forward(
-        self, audio: AudioBatch, history: Tensor, history_times: Tensor, target_times: Tensor
+        self,
+        audio: AudioBatch,
+        history: Tensor,
+        history_times: Tensor,
+        target_times: Tensor,
+        *,
+        difficulty: Tensor | None = None,
     ) -> tuple[GapDistribution, Tensor]:
         memory = self.encode(audio)
-        hidden = self.decode_prefix(memory, history, history_times, audio.durations)
+        hidden = self.decode_prefix(
+            memory, history, history_times, audio.durations, difficulty=difficulty
+        )
         remaining = audio.durations[:, None] - history_times
         return self.predict_time(hidden), self.score_event(hidden, memory, target_times, remaining)

@@ -2,6 +2,7 @@
 
 from .collection import RAW_FORMAT, parse_level, read_info, read_manifest, write_manifest
 from .corpus import open_index, read_chart, verify_audio, write_corpus
+from .difficulty import validate_difficulty
 from .paths import default_corpus, raw_collection, vocabulary_for
 from .projected import read_projected, write_freex_index, write_projected
 from .vocabulary import (
@@ -22,6 +23,7 @@ __all__ = [
     "read_info",
     "read_manifest",
     "read_projected",
+    "validate_difficulty",
     "verify_audio",
     "vocabulary_for",
     "vocabulary_from_dict",

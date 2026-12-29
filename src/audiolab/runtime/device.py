@@ -19,6 +19,8 @@ def device_for(value):
 
 
 def to_device(value, device):
+    if value is None:
+        return None
     if isinstance(value, torch.Tensor):
         return value.to(device, non_blocking=True)
     if not is_dataclass(value):

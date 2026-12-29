@@ -1,6 +1,6 @@
 """Model-independent experiment identity for comparisons."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,3 +19,11 @@ class EvaluationProtocol:
     teacher_selection: tuple[str, ...]
     teacher_version: int | None
     ablation_version: int | None
+    target_difficulties: dict[str, float] | None = None
+
+    def as_dict(self) -> dict:
+        # Retain the original protocol ID for unconditioned checkpoints.
+        values = asdict(self)
+        if self.target_difficulties is None:
+            del values["target_difficulties"]
+        return values

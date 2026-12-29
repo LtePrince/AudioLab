@@ -7,13 +7,24 @@ from torch.nn import functional as F
 from audiolab.config import LossConfig
 from audiolab.model.distributions import GapDistribution
 from audiolab.model.e2e_ar import EventAR
+from audiolab.types.datasets import Track
 from audiolab.types.training import EventARBatch, LossOutput
+
+from .data.difficulty import difficulty_stats
 
 
 def configure(model: EventAR, config: LossConfig, freeze_encoder: bool = False) -> None:
     if config.stage != "ar":
         raise ValueError("Expected the ar training stage")
     model.encoder.requires_grad_(not freeze_encoder)
+
+
+def fit_difficulty(model: EventAR, train: tuple[Track, ...]) -> None:
+    embedding = model.decoder.difficulty
+    if embedding is not None:
+        mean, std = difficulty_stats(train)
+        embedding.mean.fill_(mean)
+        embedding.std.fill_(std)
 
 
 def history_clock(batch: EventARBatch, noise: float) -> Tensor:
@@ -69,7 +80,8 @@ def loss(model: EventAR, batch: EventARBatch, config: LossConfig) -> LossOutput:
     event = F.pad(batch.valid, (0, 1))
     position = torch.arange(history.size(1), device=history.device)
     end = position[None] == batch.valid.sum(1, keepdim=True)
-    gaps, log_probs = model(batch.audio, history, clock, targets)
+    difficulty = batch.difficulty if model.config.requires_difficulty else None
+    gaps, log_probs = model(batch.audio, history, clock, targets, difficulty=difficulty)
     gap = targets - clock
     positive = event & (gap > 0)
     # A reference at the origin still labels an action. Only noisy history can

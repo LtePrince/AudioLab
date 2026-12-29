@@ -17,6 +17,7 @@ from .collator import (
 )
 from .dataset import ArrangerDataset, AudioDataset, EventARDataset, PlannerDataset
 from .dataset.base import FeatureExtractor
+from .difficulty import chart_rating
 from .sampler import LengthBatchSampler
 from .transforms import Compose, PairTransform, RandomSpeed
 
@@ -56,8 +57,13 @@ def build_loader(
         case "ar":
             if tokenizer is None:
                 raise ValueError("An event tokenizer is required")
+            if recipe.model.requires_difficulty:
+                for track in tracks:
+                    chart_rating(track)
             ds = EventARDataset(*args, tokenizer=tokenizer, **kwargs)
-            collate = EventARCollator(tokenizer.bos)
+            collate = EventARCollator(
+                tokenizer.bos, requires_difficulty=recipe.model.requires_difficulty
+            )
         case "planner":
             ds = PlannerDataset(*args, **kwargs)
             collate = PlannerCollator()

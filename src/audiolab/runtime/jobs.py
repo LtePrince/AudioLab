@@ -13,10 +13,11 @@ import soundfile as sf
 from audiolab.types.charts import to_notes
 from audiolab.utils.charts import chart_from_dict, chart_to_dict
 from audiolab.utils.constants import AUDIO_EXTENSIONS, MAX_UPLOAD
+from audiolab.utils.datasets import validate_difficulty
 from audiolab.utils.files import atomic_file, ensure_space, file_hash, write_json
 from audiolab.utils.log import get_logger
 
-from .registry import Registry, now
+from .registry import Registry, now, requires_difficulty
 from .storage.db import connect, identifier
 
 log = get_logger(__name__)
@@ -62,7 +63,15 @@ class Jobs:
                 for row in db.execute("SELECT * FROM jobs ORDER BY created_at DESC")
             ]
 
-    def enqueue(self, stream, filename: str, model_id: str | None, bpm: float = 120.0):
+    def enqueue(
+        self,
+        stream,
+        filename: str,
+        model_id: str | None,
+        bpm: float = 120.0,
+        *,
+        difficulty: float | None = None,
+    ):
         if not 30 <= bpm <= 300:
             raise ValueError("Export BPM must be between 30 and 300")
         name = Path(filename.replace(chr(92), "/")).name
@@ -72,6 +81,7 @@ class Jobs:
         model = self.reg.get(model_id, published=True)
         if model["stage"] == "planner" or not model["available"]:
             raise ValueError("The requested model is not available for chart generation")
+        difficulty = validate_difficulty(difficulty, required=requires_difficulty(model))
         key = uuid4().hex
         folder = self.root / key
         ensure_space(self.root, MAX_UPLOAD)
@@ -96,9 +106,10 @@ class Jobs:
             checksum = file_hash(audio)
             with connect(self.reg.home, write=True) as db:
                 db.execute(
-                    """INSERT INTO jobs(id,model_id,filename,audio_sha256,bpm,created_at,duration,status,progress)
-                VALUES (?,?,?,?,?,?,?,'queued',0)""",
-                    (key, model["id"], name, checksum, bpm, now(), info.duration),
+                    """INSERT INTO jobs(
+                        id,model_id,filename,audio_sha256,bpm,difficulty,created_at,duration,status,progress
+                    ) VALUES (?,?,?,?,?,?,?,?,'queued',0)""",
+                    (key, model["id"], name, checksum, bpm, difficulty, now(), info.duration),
                 )
         except BaseException:
             shutil.rmtree(folder)
@@ -155,7 +166,7 @@ class Jobs:
                 audio = self.audio(row)
                 if file_hash(audio) != row["audio_sha256"]:
                     raise ValueError("Uploaded audio changed after enqueue")
-                chart = active(audio)
+                chart = active(audio, difficulty=row["difficulty"])
                 write_json(self.root / key / "result.json", chart_to_dict(chart))
                 count = len(to_notes(chart))
                 with connect(self.reg.home, write=True) as db:

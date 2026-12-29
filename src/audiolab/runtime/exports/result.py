@@ -12,7 +12,14 @@ from .phira import write_phira
 
 
 def export_result(
-    predictor, audio: Path, out: Path, *, bpm=120.0, package=False, decode=None
+    predictor,
+    audio: Path,
+    out: Path,
+    *,
+    bpm=120.0,
+    package=False,
+    decode=None,
+    difficulty: float | None = None,
 ) -> dict:
     audio, out = Path(audio), Path(out)
     if out.exists() or out.is_symlink():
@@ -20,6 +27,8 @@ def export_result(
     planner = predictor.item["stage"] == "planner"
     if planner and package:
         raise ValueError("An onset list cannot be packaged as a chart")
+    if planner and difficulty is not None:
+        raise ValueError("An onset planner does not accept difficulty")
     ensure_space(out.parent)
     out.parent.mkdir(parents=True, exist_ok=True)
     config = decode or predictor.recipe.decode
@@ -37,7 +46,9 @@ def export_result(
             write_json(folder / "onsets.json", times)
             info.update(onsets=len(times))
         else:
-            chart = predictor(audio, config)
+            chart = predictor(audio, config, difficulty=difficulty)
+            if difficulty is not None:
+                info["difficulty"] = difficulty
             write_json(folder / "result.json", chart_to_dict(chart))
             write_json(folder / "chart.json", encode_pgr_v3(chart, bpm))
             info.update(
@@ -47,7 +58,9 @@ def export_result(
                 note_count=len(to_notes(chart)),
             )
             if package:
-                write_phira(folder / "chart.phira.zip", chart, audio, bpm=bpm)
+                write_phira(
+                    folder / "chart.phira.zip", chart, audio, bpm=bpm, difficulty=difficulty
+                )
         write_json(folder / "metadata.json", info)
         if out.exists() or out.is_symlink():
             raise FileExistsError(out)

@@ -14,6 +14,7 @@ from audiolab.model.tokenizer import EventTokenizer
 from audiolab.types.charts import Chart, Event, advance_holds
 from audiolab.types.evaluation import GenerationTrace
 from audiolab.types.models import AudioBatch
+from audiolab.utils.datasets import validate_difficulty
 
 
 def select_time(
@@ -102,11 +103,14 @@ def generate(
     tokenizer: EventTokenizer,
     config: DecodeConfig,
     *,
+    difficulty: float | None = None,
     on_finish: Callable[[GenerationTrace], None] | None = None,
 ) -> Chart:
     """Optionally report how decoding ended, without extra sampling or model calls."""
     if model.training or len(audio.mel) != 1 or model.vocab_size != len(tokenizer):
         raise ValueError("AR expects a single audio recording, eval mode and the bound vocabulary")
+    rating = validate_difficulty(difficulty, required=model.config.requires_difficulty)
+    target = None if rating is None else audio.mel.new_tensor([rating])
     if on_finish is not None:
         started = perf_counter()
         constrained = forced = 0
@@ -114,7 +118,7 @@ def generate(
             [sum(a.kind == "hold_end" for a in word) for word in tokenizer.vocab.entries] + [0]
         )
     memory = model.encode(audio)
-    cache = model.create_cache(memory, config.max_events + 1)
+    cache = model.create_cache(memory, config.max_events + 1, difficulty=target)
     # Changing token sampling must not consume any draws from the clock stream.
     token_rng = torch.Generator().manual_seed(config.seed)
     time_rng = torch.Generator().manual_seed(config.seed + 1)

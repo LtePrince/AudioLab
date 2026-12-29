@@ -7,8 +7,9 @@ from .base import ChartCollator
 
 
 class EventARCollator(ChartCollator[EventARSample, EventARBatch]):
-    def __init__(self, bos: int):
+    def __init__(self, bos: int, *, requires_difficulty: bool = False):
         self.bos = bos
+        self.requires_difficulty = requires_difficulty
 
     def assemble(self, rows, audio):
         def pad(name, dtype=torch.bool, fill=0):
@@ -19,6 +20,12 @@ class EventARCollator(ChartCollator[EventARSample, EventARBatch]):
             )
 
         ids = pad("event_ids", torch.long, self.bos)
+        difficulty = None
+        if self.requires_difficulty:
+            ratings = [row.difficulty for row in rows]
+            if None in ratings:
+                raise ValueError("Expected a difficulty for each chart")
+            difficulty = torch.tensor(ratings, dtype=torch.float32)
         valid = (
             torch.arange(ids.size(1))[None, :]
             < torch.tensor([len(x.event_ids) for x in rows])[:, None]
@@ -31,4 +38,5 @@ class EventARCollator(ChartCollator[EventARSample, EventARBatch]):
             pad("known"),
             pad("has_attack"),
             pad("can_stop"),
+            difficulty=difficulty,
         )

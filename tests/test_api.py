@@ -4,6 +4,8 @@ import asyncio
 import io
 import json
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -19,6 +21,7 @@ from audiolab.api.app import create_app
 from audiolab.api.catalog import Catalog
 from audiolab.api.presentation import model_view
 from audiolab.api.training import _dataset_metadata
+from audiolab.cli.main import main
 from audiolab.config import Recipe
 from audiolab.config.evaluation import EvaluationConfig
 from audiolab.evaluation import METRICS_VERSION
@@ -28,12 +31,14 @@ from audiolab.preprocessing import index_collection
 from audiolab.runtime import benchmark, checkpoints, experiments
 from audiolab.runtime.exports import export_result, pack_phira
 from audiolab.runtime.jobs import Jobs
+from audiolab.runtime.lineage import training_index
 from audiolab.runtime.predict import Predictor
 from audiolab.runtime.registry import Registry, now
 from audiolab.runtime.storage.db import connect
 from audiolab.types.charts import Note, from_notes
 from audiolab.utils.charts import decode_pgr_v3, encode_pgr_v3
-from audiolab.utils.files import file_hash, write_json
+from audiolab.utils.datasets import load_vocabulary, open_index
+from audiolab.utils.files import digest, file_hash, write_json
 
 CONFIGS = Path(__file__).parents[1] / "configs"
 REFERENCE = from_notes([Note(0.1, 0, "hold", 0.8), Note(0.1, 1, "tap"), Note(0.75, 0, "drag")], 1)
@@ -67,6 +72,17 @@ def test_catalog_requires_explicit_manifest_identity(tmp_path, audio, field):
         Catalog(root, tmp_path).get(audio.parent.name)
 
 
+def test_missing_song_rating_is_not_an_explicit_zero(tmp_path, audio):
+    catalog = Catalog(audio.parent.parent, tmp_path)
+    item = catalog.get(audio.parent.name)
+    write_json(catalog.cache, {catalog._identity(item): {"difficulty": 0}})
+    assert catalog.describe(item.key)["has_difficulty"] is True
+    no_rating = replace(item, metadata=dict(item.metadata, Level="IN"))
+    assert no_rating.describe()["has_difficulty"] is False
+    zero = replace(item, metadata=dict(item.metadata, Level="IN Lv.0"))
+    assert zero.describe()["has_difficulty"] is True
+
+
 @pytest.mark.parametrize("field", ["Song", "Chart"])
 def test_catalog_and_indexer_require_asset_references(tmp_path, audio, field):
     info = audio.parent / "info.txt"
@@ -96,6 +112,35 @@ def snapshot(tmp_path):
         reg.folder("test") / "status.json",
         dict(run="test", plan=plan, started=now(), history=[row], status="completed"),
     )
+    return reg, mid
+
+
+@pytest.fixture
+def adaln_snapshot(tmp_path, rated_library):
+    """A real, untrained checkpoint for testing the public CLI and queued inference."""
+    reg = Registry(tmp_path / "var")
+    cfg = Recipe.load(CONFIGS / "smoke-ar.toml")
+    cfg = replace(
+        cfg,
+        model=replace(cfg.model, difficulty_embedding="mlp", difficulty_fusion="adaln"),
+    )
+    ds, vocab_path = rated_library
+    corpus = open_index(ds)
+    vocab = load_vocabulary(vocab_path, corpus)
+    lineage = training_index(corpus)
+    write_json(reg.folder("adaln") / "corpus.json", lineage)
+    plan = dict(
+        recipe=cfg.as_dict(),
+        dataset=corpus.fingerprint,
+        vocabulary=vocab.fingerprint,
+        lineage=digest(lineage),
+        parent=None,
+    )
+    row = dict(epoch=1, steps=2, metrics={})
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(11)
+        model = build_model(cfg.model, vocab)
+    mid = checkpoints.snapshot(reg, "adaln", model, vocab, plan, row)
     return reg, mid
 
 
@@ -227,12 +272,36 @@ def test_export_round_trip(tmp_path, audio, snapshot):
     predictor.item["stage"] = "planner"
     with pytest.raises(ValueError):
         export_result(predictor, audio, tmp_path / "refused", package=True)
+    with pytest.raises(ValueError, match="difficulty"):
+        export_result(predictor, audio, tmp_path / "refused", difficulty=14.7)
     out = tmp_path / "plan"
     result = export_result(predictor, audio, out)
     assert result["onsets"] == len(json.loads((out / "onsets.json").read_bytes()))
     assert not (out / "chart.json").exists()
     with pytest.raises(FileExistsError):
         export_result(predictor, audio, out)
+
+
+def test_cli_infer_with_target_difficulty(tmp_path, audio, adaln_snapshot):
+    reg, mid = adaln_snapshot
+    out = tmp_path / "generated"
+    args = ["infer", str(audio), "--snapshot", str(reg.path(mid)), "--output", str(out)]
+    assert main(args) == 1
+    assert not out.exists()
+    assert main([*args, "--difficulty", "14.7", "--package"]) == 0
+    assert json.loads((out / "metadata.json").read_bytes())["difficulty"] == 14.7
+    with zipfile.ZipFile(out / "chart.phira.zip") as archive:
+        assert yaml.safe_load(archive.read("info.yml"))["difficulty"] == 14.7
+
+
+def test_cli_evaluate_with_target_difficulty(rated_library, adaln_snapshot, capsys):
+    reg, mid = adaln_snapshot
+    ds, _ = rated_library
+    args = ["--home", str(reg.home), "evaluate", "--model", mid, "--corpus", str(ds)]
+    assert main([*args, "--difficulty", "13.5"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["target_difficulties"] == {"spaced": 13.5}
+    assert not reg.get(mid).get("evaluation")
 
 
 def _run_asgi(coroutine):
@@ -287,7 +356,7 @@ async def _exercise(app, audio, mid):
         assessment = await _poll(c, "training/tasks/" + task["id"])
         assert assessment["scored"] == 2
         song = (await c.get("songs")).json()[0]
-        assert song["note_count"] == 3 and song["difficulty"] == 14.5
+        assert song["note_count"] == 3 and song["difficulty"] == 14.5 and song["has_difficulty"]
         assert (await c.get("songs/original/cover")).headers["content-type"] == "image/jpeg"
         assert (await c.get("songs/original/illustration")).headers["content-type"] == "image/png"
         preview = (await c.get("songs/original/result")).json()
@@ -301,10 +370,12 @@ async def _exercise(app, audio, mid):
             assert (await c.post(f"models/{mid}/{action}")).status_code == 200
         assert len((await c.get("models/releases")).json()) == 2
         assert (await c.post("jobs", files=files, data={"density": "3"})).status_code == 422
+        assert (await c.post("jobs", files=files, data={"difficulty": "0"})).status_code == 422
         submit = await c.post("jobs", files=files, data={"bpm": "195"})
         assert submit.status_code == 202
         path = "jobs/" + submit.json()["id"]
         job = await _poll(c, path)
+        assert job["difficulty"] is None
         assert job["audio_sha256"] == song["audio_sha256"] and job["model_id"] == mid
         assert len((await c.get(path + "/result")).json()["notes"]) == job["note_count"]
         assert (await c.get(path + "/chart")).json()["judgeLineList"][0]["bpm"] == 195
@@ -333,6 +404,90 @@ def test_workbench(tmp_path, audio, snapshot, monkeypatch):
 
     _run_asgi(_exercise(app, audio, mid))
     assert received[0][0][2] == "new"
+
+
+def test_conditioned_jobs_pin_each_requested_difficulty(
+    tmp_path, audio, adaln_snapshot, monkeypatch
+):
+    reg, mid = adaln_snapshot
+    reg.change(mid, "publish")
+    reg.change(mid, "default")
+    app = create_app(reg.home, datasets=tmp_path / "data")
+    observed = []
+    predict = Predictor.__call__
+
+    def record(self, path, *, difficulty):
+        observed.append(difficulty)
+        return predict(self, path, difficulty=difficulty)
+
+    monkeypatch.setattr(Predictor, "__call__", record)
+
+    async def run():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1/api/v1/"
+            ) as client,
+        ):
+            model = (await client.get(f"models/{mid}")).json()
+            assert model["config"]["model"]["difficulty_fusion"] == "adaln"
+            files = {"file": ("audio.wav", audio.read_bytes(), "audio/wav")}
+            for value in (None, "-1", "nan", "inf", "1e39"):
+                data = {} if value is None else {"difficulty": value}
+                assert (await client.post("jobs", files=files, data=data)).status_code == 422
+            assert (await client.get("jobs")).json() == []
+            for value in (0.0, 14.7):
+                result = await client.post("jobs", files=files, data={"difficulty": str(value)})
+                assert result.status_code == 202, result.text
+                assert result.json()["difficulty"] == value
+                path = "jobs/" + result.json()["id"]
+                job = await _poll(client, path)
+                assert job["model_id"] == mid and job["difficulty"] == value
+                assert job["density"] == 1.0
+                package = await client.get(path + "/package")
+                with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
+                    assert yaml.safe_load(archive.read("info.yml"))["difficulty"] == value
+            assert {j["difficulty"] for j in (await client.get("jobs")).json()} == {0, 14.7}
+
+    _run_asgi(run())
+    assert observed == [0, 14.7]
+
+
+def test_http_evaluate_conditioned_model_on_its_own_corpus(tmp_path, adaln_snapshot, rated_library):
+    reg, mid = adaln_snapshot
+    ds, _ = rated_library
+    ds.rename(ds.with_name("other_corpus"))
+    app = create_app(reg.home, datasets=tmp_path, configs=CONFIGS)
+
+    async def run():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1/api/v1/"
+            ) as client,
+        ):
+            path = f"models/{mid}/evaluate"
+            assert (await client.post(path, json={"difficulty": -1})).status_code == 422
+            for data, expected in [({}, 11.6), ({"difficulty": 13.7}, 13.7)]:
+                result = await client.post(path, json=data)
+                assert result.status_code == 202
+                row = await _poll(client, "training/tasks/" + result.json()["id"])
+                assert row["target_difficulties"] == {"spaced": expected}
+
+    _run_asgi(run())
+
+
+def test_concurrent_job_migration_preserves_existing_queue(audio, snapshot):
+    reg, mid = snapshot
+    reg.change(mid, "publish")
+    with audio.open("rb") as stream:
+        job = Jobs(reg).enqueue(stream, "input.wav", mid)
+    with connect(reg.home, write=True) as db:
+        db.execute("ALTER TABLE jobs DROP COLUMN difficulty")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        registries = list(pool.map(Registry, [reg.home] * 4))
+    for registry in registries:
+        assert Jobs(registry).get(job["id"]) == job
 
 
 def test_restart_requeues_pinned_job(audio, snapshot):
@@ -386,6 +541,8 @@ def test_http_train_evaluate_publish(tiny_library, tmp_path):
             assert run["plan"]["dataset"] == model["dataset"]
             assert run["architecture_key"] == model["architecture_key"]
             assert run["version"] == model["version"]
+            invalid = await client.post(f"models/{mid}/evaluate", json={"difficulty": 15})
+            assert invalid.status_code == 422
             report = await submit(f"models/{mid}/evaluate", {"split": "val", "mode": "free"})
             assert report["scored"] == report["expected"] > 0
             for action in ["publish", "default"]:

@@ -1,6 +1,7 @@
 """Audio inputs, acoustic features and network outputs shared by training and inference."""
 
 from .audio import AcousticFeatures, Audio, AudioBatch
+from .conditions import BlockModulation
 from .outputs import Arrangement, AudioMemory, Plan
 
 __all__ = [
@@ -9,5 +10,6 @@ __all__ = [
     "Audio",
     "AudioBatch",
     "AudioMemory",
+    "BlockModulation",
     "Plan",
 ]

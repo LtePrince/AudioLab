@@ -1,6 +1,6 @@
 """Serializable report contracts consumed by the runner and exporters."""
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from .result import Row
 
@@ -47,4 +47,5 @@ class BenchmarkReport(_Totals):
     stability: dict
     by_difficulty: dict
     difficulties: dict[str, float | None]
+    target_difficulties: NotRequired[dict[str, float]]
     teacher_forcing: dict
