@@ -18,7 +18,7 @@ from PIL import Image
 from audiolab.api.app import create_app
 from audiolab.api.catalog import Catalog
 from audiolab.api.presentation import model_view
-from audiolab.api.training import _dataset_names
+from audiolab.api.training import _dataset_metadata
 from audiolab.config import Recipe
 from audiolab.config.evaluation import EvaluationConfig
 from audiolab.evaluation import METRICS_VERSION
@@ -143,24 +143,27 @@ def test_architecture_groups_runs_independently_of_dataset_and_vocabulary(snapsh
         assert model_view({**item, **change})["architecture_key"] != model["architecture_key"]
 
 
-def test_dataset_names_cache_and_ambiguity(tmp_path, monkeypatch):
+def test_dataset_metadata_cache_and_ambiguity(tmp_path, monkeypatch):
     root = tmp_path / "corpora"
-    assert _dataset_names(root) == {}
+    assert _dataset_metadata(root) == {}
     original = root / "original" / "manifest.json"
     other = root / "other" / "manifest.json"
-    write_json(original, {"fingerprint": "synthetic"})
+    projection = {"max_actions_per_lane": 2, "count_releases": False}
+    write_json(original, {"fingerprint": "synthetic", "projection": projection})
     write_json(other, {"fingerprint": []})
-    initial = {"synthetic": "original"}
-    assert _dataset_names(root) == initial
+    initial = {"synthetic": {"name": "original", "projection": projection}}
+    assert _dataset_metadata(root) == initial
     with monkeypatch.context() as patch:
         patch.setattr("audiolab.api.training.read_object", lambda path: pytest.fail(str(path)))
-        assert _dataset_names(root) == initial
+        assert _dataset_metadata(root) == initial
     write_json(other, {"fingerprint": "synthetic"})
-    assert _dataset_names(root) == {"synthetic": None}
+    assert _dataset_metadata(root) == {"synthetic": None}
     other.write_bytes(b"{broken")
-    assert _dataset_names(root) == initial
+    assert _dataset_metadata(root) == initial
+    write_json(original, {"fingerprint": "synthetic"})
+    assert _dataset_metadata(root)["synthetic"]["projection"] is None
     original.unlink()
-    assert _dataset_names(root) == {}
+    assert _dataset_metadata(root) == {}
 
 
 def test_only_show_full_free_val_results(snapshot):
@@ -268,6 +271,7 @@ async def _exercise(app, audio, mid):
         run = (await c.get("training")).json()[0]
         assert run["history"][0]["loss"] == 0.9
         assert run["dataset_name"] is None
+        assert run["projection"] is None
         assert run["architecture_key"] == (await c.get("models")).json()[0]["architecture_key"]
         assert (
             await c.post("training", json={"run": "../x", "recipe": "smoke"})
@@ -375,6 +379,10 @@ def test_http_train_evaluate_publish(tiny_library, tmp_path):
             run = (await client.get("training")).json()[0]
             model = (await client.get(f"models/{mid}")).json()
             assert run["dataset_name"] == tiny_library[0].name
+            manifest = json.loads((tiny_library[0] / "manifest.json").read_bytes())
+            assert run["projection"] == manifest["projection"]
+            assert run["projection"]["max_actions_per_lane"] == 2
+            assert run["projection"]["count_releases"] is True
             assert run["plan"]["dataset"] == model["dataset"]
             assert run["architecture_key"] == model["architecture_key"]
             assert run["version"] == model["version"]

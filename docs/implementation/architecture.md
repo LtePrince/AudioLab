@@ -420,6 +420,8 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 
 `GET /models`、`GET /models/{id}` 和 `GET /training` 的记录都包含 `architecture_key`。工作台按该字段归类架构，再按 `run` 展示训练批次。同一批次断点续训时沿用原有的 `run`。架构键取技术路线、训练阶段、模型配置和音频配置的稳定摘要，跨数据集和词表保持一致。权重的 `architecture_id` 仍取模型配置、音频配置和词表指纹的摘要，`version` 仍为该摘要的前 10 位。
 
+`GET /training` 按训练计划中的数据集指纹匹配 `datasets/corpora/*/manifest.json`，在 `projection` 中返回该语料使用的投影配置。缺少配置或无法唯一匹配语料时返回 `null`。修改当前投影脚本的默认值不会改变已有批次的说明。
+
 `GET /training` 的每条记录还提供 `dataset_name`。服务用 `plan.dataset` 完整指纹匹配 `datasets/corpora/*/manifest.json` 中的 `fingerprint`，唯一匹配时返回语料目录名。缺失或损坏的清单会跳过。没有匹配或有多份匹配时返回 `null`，仍可用 `plan.dataset` 区分语料。服务缓存清单指纹，轮询时复用未变化的清单信息。
 
 [api/training.py](../../src/audiolab/api/training.py) 用独立线程串行运行训练和评测。受理时返回 HTTP 202，正忙时返回 409，进程内保留最近 128 条任务状态。训练记录和评测报告持久化在实验目录。

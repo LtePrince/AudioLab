@@ -107,17 +107,21 @@ class Operations:
 
 
 @lru_cache(maxsize=256)
-def _manifest_fingerprint(path: Path, stamp: tuple[int, ...]) -> str | None:
-    """Cache only the fingerprint. Replacing or editing a manifest changes the cache key."""
+def _manifest_metadata(path: Path, stamp: tuple[int, ...]) -> tuple[str, dict | None] | None:
+    """Cache the corpus identity and projection without retaining the track list."""
     try:
-        value = read_object(path).get("fingerprint")
+        data = read_object(path)
     except (OSError, ValueError, RecursionError):
         return None
-    return value if isinstance(value, str) and value.strip() else None
+    fingerprint = data.get("fingerprint")
+    if not isinstance(fingerprint, str) or not fingerprint.strip():
+        return None
+    projection = data.get("projection")
+    return fingerprint, projection if isinstance(projection, dict) else None
 
 
-def _dataset_names(root: Path) -> dict[str, str | None]:
-    names = {}
+def _dataset_metadata(root: Path) -> dict[str, dict | None]:
+    datasets = {}
     for path in root.glob("*/manifest.json"):
         try:
             info = path.stat()
@@ -125,10 +129,14 @@ def _dataset_names(root: Path) -> dict[str, str | None]:
             continue
         if S_ISREG(info.st_mode):
             stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-            fingerprint = _manifest_fingerprint(path, stamp)
-            if fingerprint:
-                names[fingerprint] = None if fingerprint in names else path.parent.name
-    return names
+            if metadata := _manifest_metadata(path, stamp):
+                fingerprint, projection = metadata
+                datasets[fingerprint] = (
+                    None
+                    if fingerprint in datasets
+                    else dict(name=path.parent.name, projection=projection)
+                )
+    return datasets
 
 
 def training_routes(reg, device, datasets: Path, configs: Path, tasks: Operations):
@@ -137,7 +145,7 @@ def training_routes(reg, device, datasets: Path, configs: Path, tasks: Operation
 
     @api.get("/training")
     def history():
-        return run_views(reg, _dataset_names(corpus.parent))
+        return run_views(reg, _dataset_metadata(corpus.parent))
 
     @api.post("/training", status_code=202)
     def train_model(request: TrainingRequest):

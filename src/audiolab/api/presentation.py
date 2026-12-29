@@ -125,8 +125,8 @@ def lineage(models):
     )
 
 
-def run_views(reg, dataset_names=None):
-    dataset_names = dataset_names or {}
+def run_views(reg, datasets=None):
+    datasets = datasets or {}
     validation = defaultdict(dict)
     for item in reg.list():
         if metrics := _metrics(item):
@@ -134,6 +134,7 @@ def run_views(reg, dataset_names=None):
     output = []
     for record in reg.runs():
         name = record["run"]
+        dataset = datasets.get(record["plan"].get("dataset")) or {}
         recipe = record["plan"]["recipe"]
         scores = validation[name]
         rows = []
@@ -162,7 +163,8 @@ def run_views(reg, dataset_names=None):
             {
                 **record,
                 **_architecture(record, recipe),
-                "dataset_name": dataset_names.get(record["plan"].get("dataset")),
+                "dataset_name": dataset.get("name"),
+                "projection": dataset.get("projection"),
                 "epoch": last.get("epoch", 0),
                 "epochs": recipe["train"]["epochs"],
                 "history": rows,
