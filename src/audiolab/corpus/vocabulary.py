@@ -77,8 +77,8 @@ class VocabularyBuilder:
             if self.settings.style is not None and track.style != self.settings.style:
                 continue
             chart = read_chart(track)
-            # A projection can ignore releases when counting contacts. AR must encode
-            # every release. The canonical action order keeps equal lanes adjacent.
+            # Validate the AR encoding limit even for externally supplied charts.
+            # The canonical action order keeps equal lanes adjacent.
             for event in chart.events:
                 actions = event.actions
                 for i in range(2, len(actions)):
@@ -86,7 +86,7 @@ class VocabularyBuilder:
                         raise ValueError(
                             f"{track.id} at {event.time}s, lane {actions[i].lane}: "
                             "AR supports at most two actions per lane including releases. "
-                            "Use count_releases = true when projecting this collection."
+                            "Reproject the collection with the 4K projector."
                         )
             yield track.recording, track.style, chart
 

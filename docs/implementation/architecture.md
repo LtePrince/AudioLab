@@ -150,8 +150,10 @@ log.error("Checkpoint missing for run %s", "trial-01")
 - **时间。** `parse_pgr` 支持 PGR v1 和 v3。每条判定线独立计算 `t = offset + tick × 60 / (32 × BPM)`。长按终点用 `tick + holdTime`。秒数保留到小数点后 12 位，避免浮点噪声拆散同刻动作。
 - **位置。** 在按下时刻对判定线移动和旋转做线性插值。归一化横坐标为 `x = 线中心横坐标 + positionX × 9 / 160 × cos(旋转角)`。v1 先解开压缩坐标。长按按起点落轨。
 - **分轨。** `project` 将横坐标分给最近的轨道。距离完全相等时取靠左的轨道。逐键记录中的 `tie` 还包含距离差小于 `1e-12` 的近似等距情况。
-- **冲突。** 先在每轨按起点稳定排序处理长按，用半开区间 `[time, end)` 判断重叠。被过滤的长按不再阻挡后续长按。然后按时刻和轨道分组，默认计入释放，先保留完整长按，再按原谱顺序填满两个动作位。持续中的长按在中途不占位。
-- **复查。** `source_index` 对应源对象中的音符序号，`line / side / index` 定位原始 JSON。`project_one` 只返回谱面，批量模式另外保存决策与冲突记录。
+- **配置。** [ProjectionSettings](../../src/audiolab/preprocessing/config.py) 从 TOML 的 `[projection]` 读取规则。`max_actions_per_lane` 只接受整数 `1` 或 `2`，默认 `2`。`count_releases` 必须为布尔值 `true`。长按起止各占一个动作，持续期间不占位。
+- **长按。** [冲突处理](../../src/audiolab/preprocessing/projection/conflicts.py) 按起点稳定排序，逐轨与上一条保留的长按比较。起点早于上一条终点时，移除新长按并标记 `overlapping_hold`。起点等于上一条终点时，双动作配置保留两条长按，单动作配置移除新长按并标记 `action_limit`。两种情况下，移除的长按都用 `blocked_by` 记录上一条的 `source_index`，其松键不再占用后续时刻。
+- **其他动作。** 按时刻和轨道分组，扣除保留的长按在起止时刻占用的动作数，再按原谱顺序接受 Tap、Drag 和 Flick，超过上限的音符标记为 `action_limit`。
+- **复查。** `source_index` 对应源对象中的音符序号，`line / side / index` 定位原始 JSON。`project_one` 只返回谱面，批量模式另外保存决策与冲突记录。被移除的长按只在起点计入 `removed`。若原定松键时刻也有冲突记录，该音符列入 `previously_removed`，避免重复计数。
 
 [write_four_key_pgr](../../src/audiolab/utils/charts/pgr/writer.py) 输出 PGR v3。原偏移已计入时刻，输出 `offset` 为零。唯一的水平静止判定线使用音符总数最多的 BPM 组，并列时按判定线顺序选择。`--bpm` 可覆盖输出时钟。`notesAbove` 中的 `positionX` 依次对应 `-3.75、-1.25、1.25、3.75`，`notesBelow` 为空，长按用 `holdTime` 表示。
 
@@ -202,9 +204,11 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 
 [open_index](../../src/audiolab/utils/datasets/corpus.py) 只接受 `audiolab.corpus/1`，从 `split_source.sources` 确定投影目录。语料以相对路径引用音频和投影谱面，`timestamp_count` 用于批次预算和回读校验。训练、复用语料划分和覆盖语料均执行相同的清单校验。独立的 `splits.json` 可直接指定曲目归属。预测和评测使用的 [事件谱](../../src/audiolab/utils/charts/events.py) 必须声明 `audiolab.4k/1`，不能直接充当训练谱面。
 
-当前语料由 300 首 Phigros 原谱生成，使用默认配置重新划分，未指定固定曲目。训练、验证、测试分别为 255、30、15 首。以全部 51 个定数为阈值，分别计算各集合和全库中定数不超过该阈值的谱面占比。三个集合相对全库的最大累计占比差依次为 0.24、1.67、3.33 个百分点。当前审计记录从 269,639 个原始音符中排除 297 个重叠长按、1,049 个超限按键，保留 268,293 个四轨音符，合并成 229,321 个同步事件。以上数字对应这份清单，换数据后以 `inspect` 和对应的审计文件为准。
+双动作语料 `4k_v1` 由 300 首 Phigros 原谱生成，使用默认配置重新划分，未指定固定曲目。训练、验证、测试分别为 255、30、15 首。以全部 51 个定数为阈值，分别计算各集合和全库中定数不超过该阈值的谱面占比。三个集合相对全库的最大累计占比差依次为 0.24、1.67、3.33 个百分点。该版审计记录从 269,639 个原始音符中排除 297 个重叠长按、1,049 个超限按键，保留 268,293 个四轨音符，合并成 229,321 个同步事件。以上数字对应这份清单，换数据后以 `inspect` 和对应的审计文件为准。
 
-[词条选择](../../src/audiolab/corpus/vocabulary.py) 依次按训练出现次数、覆盖录音组数量和理论码排序。每轨有空状态、5 种单动作和 15 种允许重复的双动作，理论组合数为 `21⁴`。模型只按筛选后的稠密 ID 查表。AR 建词表时会计算长按释放。若投影时关闭了 `count_releases`，同一轨道可能同时出现长按释放和两个新按键，超过 AR 的双动作上限。建词表时会报出曲目、时刻和轨道，使用默认的 `count_releases = true` 重新投影即可。本次从训练集的 195,441 个同步事件中选出 661 项，训练集没有未知事件，验证集和测试集分别有 45 和 16 个未知事件。
+[词条选择](../../src/audiolab/corpus/vocabulary.py) 依次按训练出现次数、覆盖录音组数量和理论码排序。单动作配置下，每轨有空状态和 5 种单动作（含松键）。双动作配置还允许 15 种可重复的无序动作对。计入全空状态时，两种配置的四轨理论组合上限分别为 `6⁴` 和 `21⁴`。两者共用理论编码和 AR 模型实现，模型只按训练集筛选出的稠密 ID 查表。`4k_v1_full` 从双动作训练集的 195,441 个同步事件中选出 661 项，训练集没有未知事件，验证集和测试集分别有 45 和 16 个未知事件。
+
+单动作语料 `4k_single_v1` 复用相同的 300 首原谱和 `splits.json`。投影排除 296 个重叠长按、7,206 个超限音符，保留 262,137 个音符，合并成 229,314 个同步事件。训练集的 195,434 个事件产生 284 个普通词条，训练、验证、测试分别有 0、27、6 个未知事件。加上 EOS 后，事件头有 285 个输出类别。BOS 和未知词只用于输入。
 
 ### 5.2 从录音到批次
 
@@ -212,10 +216,11 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 
 | 配置 | 影响范围 |
 | --- | --- |
-| [preprocessing/4k.toml](../../configs/preprocessing/4k.toml) | 仅控制分轨和冲突处理 |
+| [preprocessing/4k.toml](../../configs/preprocessing/4k.toml)、[preprocessing/4k_single.toml](../../configs/preprocessing/4k_single.toml) | 同轨同刻分别允许最多 2 个和 1 个动作，均计入松键 |
 | [corpus/4k.toml](../../configs/corpus/4k.toml) | 语料筛选、划分比例和随机种子 |
 | [corpus/vocabulary.toml](../../configs/corpus/vocabulary.toml) | 词频、覆盖录音数、风格和词表上限 |
 | [training/common/base.toml](../../configs/training/common/base.toml) | 音频、加载预算、优化器和通用解码参数 |
+| [training/e2e-ar/1000.toml](../../configs/training/e2e-ar/1000.toml) | 复用双动作基线的训练参数，每轮验证、每 20 轮保存一份权重 |
 | [training/encoders/lfr.toml](../../configs/training/encoders/lfr.toml) | 默认拼接 4 帧，每 2 帧取一次。编码器 128 维、4 头、3 层 |
 | [two-stage.toml](../../configs/two-stage.toml)、[e2e-ar.toml](../../configs/e2e-ar.toml) | 选择模型、训练目标和解码策略。`smoke.toml` 与 `smoke-ar.toml` 提供小规模测试配置 |
 | [evaluation/](../../configs/evaluation/) | 标准、诊断和完整评测，控制容差、窗口、随机种子及音频对照 |
@@ -273,6 +278,19 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 | `--resume` | 从同一实验最近的完整轮次恢复权重、优化器、随机状态和历史。允许增加总轮数 |
 
 三种入口互斥。[checkpoints.source_digest](../../src/audiolab/runtime/checkpoints.py) 将训练相关源码的相对路径与内容纳入指纹。续训同时核对配方、数据、词表、设备、Python 和 PyTorch 版本。评测模块及其配置、类型和工具独立版本化。此前的训练快照仍需原始源码环境续训。独立快照可通过 `Predictor.from_file` 加载，推理无需恢复优化器或比对续训源码。
+
+#### 单动作和双动作对照实验
+
+实验名中的 `1a`、`2a` 对应建词表前每轨同刻的动作上限，`async` 表示先预测时间、再按所选时间预测动作。两版各自从头训练。词表变化会影响嵌入层与事件分类层的参数量。
+
+| 训练批次 | 语料 | 词表 | 模型参数量 |
+| --- | --- | --- | ---: |
+| `ar-4k-2a-async-v1` | `4k_v1` | `4k_v1_full` | 1,694,411 |
+| `ar-4k-1a-async-v1` | `4k_single_v1` | `4k_single_v1_full` | 1,597,522 |
+
+单动作实验采用独立进程执行百轮评测，训练配方的 `benchmark_every = 0` 关闭训练循环内的同步评测。单独运行 `train` 只会执行每轮验证和权重保存。本机实验目录 `var/experiments/ar-4k-1a-async-v1/` 下的 `sweep.py` 读取已写入 `status.json` 的权重编号，每 100 轮评测一次，直到第 1,000 轮。每次对完整验证集 30 首和固定训练集 30 首做自由生成，对训练和验证全量做 Teacher Forcing，另对固定 3 首验证曲做双种子音频诊断。评测选曲、种子和解码设置沿用双动作基线。两版参考谱不同，解读差异时需要结合各自的投影规则。
+
+单动作实验的 `var/runs/ar-4k-1a-async-v1/evaluation/every-100/` 下，`progress.json` 记录进度，`e000100/` 等子目录保存各轮结果，`audio/` 保存对应的音频诊断。全部完成后再从缓存生成十个轮次的汇总。
 
 ### 6.2 预测与评分
 
@@ -345,8 +363,9 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 ```bash
 .venv/bin/python -m script.index_collection
 
-# 同一份投影供多次实验使用
+# 默认双动作配置
 .venv/bin/python -m script.project_4k --mode batch \
+    --config configs/preprocessing/4k.toml \
     datasets/rawchart/phigros datasets/processed/phigros_4k_v1
 .venv/bin/python -m script.project_freex \
     datasets/rawchart/phigros datasets/processed/phigros_freex_v1
@@ -360,7 +379,33 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
     datasets/corpora/4k_v1 datasets/vocabularies/4k_v1_full
 ```
 
-四轨投影、语料和词表命令各自支持 `--config`。CLI 的 `train`、`inspect` 和 `evaluate` 统一使用 `--corpus` 指定语料。调整训练集或投影规则后，请用新的训练集重建 AR 词表。重新划分后数据指纹改变，已有实验不能直接用 `--resume` 续训。
+已有双动作基线时，先把同一批原谱用 `4k.toml` 重新投影到同级的新目录，逐文件比对谱面、清单和审计结果。下面的命令以 `diff` 无差异且退出码为 0 作为通过条件。
+
+```bash
+.venv/bin/python -m script.project_4k --mode batch \
+    --config configs/preprocessing/4k.toml \
+    datasets/rawchart/phigros datasets/processed/phigros_4k_v1_check &&
+diff -qr datasets/processed/phigros_4k_v1 datasets/processed/phigros_4k_v1_check
+```
+
+验证通过后，从原谱重新生成单动作版本。`--splits` 复用双动作语料的曲目归属，`cmp` 核对两份划分文件。确认划分一致后，再用单动作训练集建词表并检查覆盖率。
+
+```bash
+.venv/bin/python -m script.project_4k --mode batch \
+    --config configs/preprocessing/4k_single.toml \
+    datasets/rawchart/phigros datasets/processed/phigros_4k_single_v1 &&
+.venv/bin/python -m script.build_corpus \
+    datasets/processed/phigros_4k_single_v1 datasets/corpora/4k_single_v1 \
+    --splits datasets/corpora/4k_v1/splits.json &&
+cmp datasets/corpora/4k_v1/splits.json datasets/corpora/4k_single_v1/splits.json &&
+.venv/bin/python -m script.build_vocabulary \
+    datasets/corpora/4k_single_v1 datasets/vocabularies/4k_single_v1_full &&
+.venv/bin/python -m audiolab inspect --config configs/e2e-ar.toml \
+    --corpus datasets/corpora/4k_single_v1 \
+    --vocabulary datasets/vocabularies/4k_single_v1_full
+```
+
+四轨投影、语料和词表命令各自支持 `--config`。CLI 的 `train`、`inspect` 和 `evaluate` 统一使用 `--corpus` 指定语料。调整动作上限后，即使划分完全一致，投影指纹也会改变。原词表和原实验的 `--resume` 都无法通过校验。做对照实验时，使用新的实验名和单动作词表，沿用原训练配方从头训练。
 
 单谱预览与离线增强可按需执行。扩充训练集时，`build_corpus --splits` 可从指定的语料目录、清单或 `splits.json` 固定已有曲目的归属。下面的增强示例使用当前 `4k_v1` 划分。
 
@@ -418,7 +463,7 @@ CLI 和服务默认读取 `corpora/4k_v1`，缺少语料时需要先构建。对
 | `POST /jobs`、`GET /jobs`、`GET /jobs/{id}` | 以 multipart 表单提交 `file`、可选模型和导出参数，查询生成记录及状态 |
 | `GET /jobs/{id}/{asset}`、`DELETE /jobs/{id}` | 读取 `audio`、`result`、`chart` 或 `package`。只能删除已结束的任务 |
 
-`GET /models`、`GET /models/{id}` 和 `GET /training` 的记录都包含 `architecture_key`。工作台按该字段归类架构，再按 `run` 展示训练批次。同一批次断点续训时沿用原有的 `run`。架构键取技术路线、训练阶段、模型配置和音频配置的稳定摘要，跨数据集和词表保持一致。权重的 `architecture_id` 仍取模型配置、音频配置和词表指纹的摘要，`version` 仍为该摘要的前 10 位。
+`GET /models`、`GET /models/{id}` 和 `GET /training` 都返回 `architecture_key` 和 `version`。架构键取技术路线、训练阶段、模型配置和音频配置的稳定摘要，跨数据集和词表保持一致。权重的 `architecture_id` 取模型配置、音频配置和词表指纹的摘要，`version` 为该摘要的前 10 位。工作台按路线、阶段、架构名和 `version` 分列版本，再按 `run` 展示训练批次。同一批次断点续训时沿用原有的 `run`。
 
 `GET /training` 按训练计划中的数据集指纹匹配 `datasets/corpora/*/manifest.json`，在 `projection` 中返回该语料使用的投影配置。缺少配置或无法唯一匹配语料时返回 `null`。修改当前投影脚本的默认值不会改变已有批次的说明。
 

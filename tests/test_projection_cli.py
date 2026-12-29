@@ -69,15 +69,19 @@ def _read_formatted(path: Path):
     return data
 
 
-def test_single_and_batch_write_identical_four_key_pgr(tmp_path):
+@pytest.mark.parametrize(("config_name", "limit"), [("4k.toml", 2), ("4k_single.toml", 1)])
+def test_single_and_batch_write_identical_four_key_pgr(tmp_path, config_name, limit):
     source = _collection(tmp_path / "rawchart" / "phigros")
     single = tmp_path / "single.json"
     batch = tmp_path / "batch"
-    _run("--mode", "single", source, single, "--id", TRACK)
-    _run("--mode", "batch", source.parent, batch)
+    config = ROOT / "configs/preprocessing" / config_name
+    _run("--mode", "single", source, single, "--id", TRACK, "--config", config)
+    _run("--mode", "batch", source.parent, batch, "--config", config)
 
     manifest = _read_formatted(batch / "manifest.json")
     assert manifest["format"] == PROJECTED_INDEX
+    assert manifest["projection"]["max_actions_per_lane"] == limit
+    assert manifest["projection"]["count_releases"] is True
     assert "split_source" not in manifest
     assert not (batch / "splits.json").exists()
     _read_formatted(batch / "audit.json")
@@ -96,24 +100,21 @@ def test_single_and_batch_write_identical_four_key_pgr(tmp_path):
     assert pgr["offset"] == 0
     chart = parse_four_key_pgr(pgr, row["duration"])
     assert chart.bpm == 120
-    assert chart.notes == (
-        Note(0.25, 0, "hold", 0.5),
-        Note(0.25, 3, "drag"),
-        Note(0.5, 0, "tap"),
-    )
+    expected = (Note(0.25, 0, "hold", 0.5), Note(0.25, 3, "drag"))
+    if limit == 2:
+        expected += (Note(0.5, 0, "tap"),)
+    assert chart.notes == expected
 
 
-def test_default_single_mode_reads_projection_settings(tmp_path):
+def test_default_single_mode_counts_releases_toward_two_actions(tmp_path):
     source = _collection(tmp_path / "rawchart" / "phigros")
-    config = tmp_path / "settings.toml"
-    config.write_text("[projection]\ncount_releases = false\n", encoding="utf-8")
     output = tmp_path / "single.json"
 
-    _run(source, output, "--id", TRACK, "--config", config, "--bpm", "180")
+    _run(source, output, "--id", TRACK, "--bpm", "180")
 
     chart = parse_four_key_pgr(_read_formatted(output), 1.0)
     assert chart.bpm == 180
-    assert chart.notes.count(Note(0.5, 0, "tap")) == 2
+    assert chart.notes.count(Note(0.5, 0, "tap")) == 1
     assert chart.notes[0] == Note(0.25, 0, "hold", 0.5)
 
 
@@ -232,18 +233,10 @@ def test_single_export_protects_source_and_linked_directory(tmp_path):
     assert index_collection(source.parent, replace=True) == source
 
 
-def test_ar_explains_three_action_projection_with_track_and_time(tmp_path):
-    from audiolab.corpus import build_corpus, build_vocabulary
-
+def test_projection_rejects_ignoring_releases(tmp_path):
     source = _collection(tmp_path / "rawchart" / "phigros")
     config = tmp_path / "settings.toml"
     config.write_text("[projection]\ncount_releases = false\n")
     projected = tmp_path / "processed"
-    _run("--mode", "batch", source, projected, "--config", config)
-    split = tmp_path / "train.json"
-    split.write_text(json.dumps({"train": [TRACK]}))
-    corpus = tmp_path / "corpus"
-    build_corpus([projected], corpus, splits=split)
-    with pytest.raises(ValueError, match=rf"{TRACK} at 0\.5s, lane 0: .*count_releases"):
-        build_vocabulary(corpus, tmp_path / "vocab")
-    assert not (tmp_path / "vocab").exists()
+    _run("--mode", "batch", source, projected, "--config", config, success=False)
+    assert not projected.exists()

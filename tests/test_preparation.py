@@ -18,7 +18,7 @@ from audiolab.corpus import (
 )
 from audiolab.corpus.splitting import assign_splits
 from audiolab.preprocessing import ProjectionSettings, generate_synthetic, project_4k, project_freex
-from audiolab.types.charts import Event
+from audiolab.types.charts import Action, Event, Note, from_notes
 from audiolab.utils.datasets import (
     load_vocabulary,
     open_index,
@@ -232,11 +232,44 @@ def test_strategy_cannot_override_fixed_or_drop_groups():
         assign_splits(rows, SplitSettings(), {"val": ["a"]}, strategy=Invalid())
 
 
+def test_single_action_corpus_reuses_splits_and_rebuilds_vocabulary(tmp_path):
+    raw = generate_synthetic(tmp_path / "rawchart" / "synthetic")
+    original = tmp_path / "original"
+    _prepare(raw, original)
+    # The original corpus is now the only source of split assignments.
+    data = json.loads(raw.read_bytes())
+    for row in data["tracks"]:
+        del row["split"]
+    raw.write_text(json.dumps(data))
+    projected, corpus = tmp_path / "single", tmp_path / "corpus"
+    summary = project_4k([raw], projected, ProjectionSettings(max_actions_per_lane=1))
+    assert summary["removed"] == 2
+    build_corpus([projected], corpus, splits=original)
+    assert (corpus / "splits.json").read_bytes() == (original / "splits.json").read_bytes()
+    vocab = VocabularyBuilder().build(open_index(corpus))
+    assert (Action(0, "hold_begin"),) in vocab.entries
+    assert (Action(0, "hold_end"),) in vocab.entries
+    assert all(len({a.lane for a in word}) == len(word) for word in vocab.entries)
+
+
+def test_ar_explains_three_action_projection_with_track_and_time(tmp_path, monkeypatch):
+    raw = generate_synthetic(tmp_path / "rawchart" / "synthetic")
+    corpus = tmp_path / "corpus"
+    _prepare(raw, corpus)
+    invalid = from_notes(
+        [Note(0.25, 0, "hold", 0.5), Note(0.5, 0, "tap"), Note(0.5, 0, "tap")], 1.0
+    )
+    monkeypatch.setattr("audiolab.corpus.vocabulary.read_chart", lambda track: invalid)
+    with pytest.raises(ValueError, match=r"three at 0\.5s, lane 0: .*including releases"):
+        build_vocabulary(corpus, tmp_path / "vocab")
+    assert not (tmp_path / "vocab").exists()
+
+
 def test_incompatible_or_tampered_projection_cannot_publish(tmp_path):
     raw = generate_synthetic(tmp_path / "rawchart" / "synthetic")
     a, b = tmp_path / "a", tmp_path / "b"
     project_4k([raw], a)
-    project_4k([raw], b, ProjectionSettings(count_releases=False))
+    project_4k([raw], b, ProjectionSettings(max_actions_per_lane=1))
     output = tmp_path / "corpus"
     with pytest.raises(ValueError, match="incompatible"):
         build_corpus([a, b], output)

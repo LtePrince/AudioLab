@@ -1,0 +1,11 @@
+extends = "base.toml"
+
+[loader]
+cache_mb = 1280
+
+[train]
+epochs = 1000
+save_every = 20
+validate_every = 1
+# A separate process scores the frozen weights every 100 epochs.
+benchmark_every = 0

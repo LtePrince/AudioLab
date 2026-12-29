@@ -38,8 +38,8 @@ class MappedNote:
         return record
 
 
-def reject_overlapping_holds(mapped: list[MappedNote]) -> None:
-    """Keep the earliest whole hold on each lane, allowing adjacent intervals."""
+def select_holds(mapped: list[MappedNote], *, limit: int) -> None:
+    """Reserve both endpoints together so a rejected hold never blocks later notes."""
     holds = [item for item in mapped if item.source.kind == "hold"]
     holds.sort(key=lambda item: item.source.time)
 
@@ -51,22 +51,22 @@ def reject_overlapping_holds(mapped: list[MappedNote]) -> None:
         if previous is not None and hold.source.time < previous.source.end:
             hold.reason = "overlapping_hold"
             hold.blocked_by = previous.index
+        elif limit == 1 and previous is not None and hold.source.time == previous.source.end:
+            # The previous release owns the only slot at this instant.
+            hold.reason = "action_limit"
+            hold.blocked_by = previous.index
         else:
             active[hold.lane] = hold
 
 
-def group_contacts(
-    mapped: list[MappedNote],
-    *,
-    count_releases: bool,
-) -> dict[tuple[float, int], list[MappedNote]]:
-    """A hold may reserve two contacts, both referring to the same note."""
+def group_contacts(mapped: list[MappedNote]) -> dict[tuple[float, int], list[MappedNote]]:
+    """Count a hold's start and release as contacts of the same note."""
     groups = defaultdict(list)
 
     for item in mapped:
         groups[item.source.time, item.lane].append(item)
 
-        if count_releases and item.source.end is not None:
+        if item.source.end is not None:
             groups[item.source.end, item.lane].append(item)
 
     return groups
@@ -74,16 +74,16 @@ def group_contacts(
 
 def resolve_conflicts(mapped: list[MappedNote], settings: ProjectionSettings) -> list[dict]:
     """Reserve hold endpoints first, then admit other contacts in source order."""
-    reject_overlapping_holds(mapped)
-    groups = group_contacts(mapped, count_releases=settings.count_releases)
     limit = settings.max_actions_per_lane
+    select_holds(mapped, limit=limit)
+    groups = group_contacts(mapped)
     conflicts = []
 
     for (time, lane), group in sorted(groups.items()):
         blockers = [
             item.blocked_by
             for item in group
-            if item.blocked_by is not None and item.source.time == time
+            if item.reason == "overlapping_hold" and item.source.time == time
         ]
 
         rules = []

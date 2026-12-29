@@ -13,12 +13,10 @@ class ProjectionSettings:
     tie_break: str = "source_order"
 
     def __post_init__(self):
-        if (
-            type(self.max_actions_per_lane) is not int
-            or self.max_actions_per_lane != 2
-            or type(self.count_releases) is not bool
-        ):
-            raise ValueError("4K uses a two-action limit, count_releases must be boolean")
+        if type(self.max_actions_per_lane) is not int or self.max_actions_per_lane not in (1, 2):
+            raise ValueError("max_actions_per_lane must be 1 or 2")
+        if self.count_releases is not True:
+            raise ValueError("count_releases must be true for 4K projection")
         if self.hold_priority != "earliest" or self.tie_break != "source_order":
             raise ValueError("unknown conflict policy")
 

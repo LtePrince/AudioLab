@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from audiolab.preprocessing import project_one
+from audiolab.preprocessing import ProjectionSettings, project_one
 from audiolab.preprocessing.projection import FourKeyProjector
 from audiolab.types.charts import Event, FourKeyChart, Note, SourceChart, SourceNote
 from audiolab.utils.charts import parse_four_key_pgr, write_four_key_pgr
@@ -10,6 +10,7 @@ from audiolab.utils.datasets import write_manifest
 from audiolab.utils.files import file_hash
 
 project = FourKeyProjector().project
+project_single = FourKeyProjector(ProjectionSettings(max_actions_per_lane=1)).project
 
 
 def _source(*notes):
@@ -20,6 +21,18 @@ def _source(*notes):
             for index, (t, kind, end, x) in enumerate(notes)
         ),
     )
+
+
+@pytest.mark.parametrize("limit", [0, 3, True, 1.0, "2"])
+def test_lane_limit_requires_integer_one_or_two(limit):
+    with pytest.raises(ValueError, match="max_actions_per_lane"):
+        ProjectionSettings(max_actions_per_lane=limit)
+
+
+@pytest.mark.parametrize("count_releases", [False, 1, "true"])
+def test_releases_must_count(count_releases):
+    with pytest.raises(ValueError, match="count_releases"):
+        ProjectionSettings(count_releases=count_releases)
 
 
 def test_simultaneous_repeated_same_lane_not_across_lanes():
@@ -39,6 +52,41 @@ def test_simultaneous_repeated_same_lane_not_across_lanes():
     )
     assert len(conflicts) == 1 and conflicts[0]["removed"] == [2]
     assert decisions[2]["reason"] == "action_limit"
+
+
+def test_single_action_respects_source_order_per_lane():
+    chart, decisions, _ = project_single(
+        _source(
+            (0.1, "drag", None, 0.1),
+            (0.1, "tap", None, 0.1),
+            (0.1, "tap", None, 0.8),
+        )
+    )
+    assert chart.notes == (Note(0.1, 0, "drag"), Note(0.1, 3, "tap"))
+    assert decisions[1]["reason"] == "action_limit"
+
+
+def test_single_action_reserves_only_accepted_hold_endpoints():
+    source = _source(
+        (1.0, "tap", None, 0.1),
+        (1.0, "hold", 2.0, 0.1),
+        (1.5, "tap", None, 0.1),
+        (2.0, "hold", 4.0, 0.1),
+        (3.0, "hold", 3.5, 0.1),
+        (4.0, "tap", None, 0.1),
+    )
+    chart, decisions, groups = project_single(source)
+    assert chart.notes == (
+        Note(1.0, 0, "hold", 2.0),
+        Note(1.5, 0, "tap"),
+        Note(3.0, 0, "hold", 3.5),
+        Note(4.0, 0, "tap"),
+    )
+    assert decisions[3]["reason"] == "action_limit" and decisions[3]["blocked_by"] == 1
+    (contact,) = [g for g in groups if g["time"] == 2.0]
+    assert contact["rules"] == ["action_limit"]
+    assert contact["kept"] == [1] and contact["removed"] == [3]
+    assert [g["removed"] for g in groups if g["removed"]] == [[0], [3]]
 
 
 def test_overlapping_holds_keep_whole_earlier_interval_without_rerouting():
